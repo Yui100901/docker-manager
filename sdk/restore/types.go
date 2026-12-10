@@ -80,14 +80,15 @@ type RestoreContainerPlan struct {
 }
 
 type RestoreImagePlan struct {
-	ExpectedID  string `json:"expected_id,omitempty"`
-	CurrentID   string `json:"current_id,omitempty"`
-	Ref         string `json:"ref,omitempty"`
-	Archive     string `json:"archive,omitempty"`
-	Exists      bool   `json:"exists"`
-	Action      string `json:"action"`
-	Error       string `json:"error,omitempty"`
-	ArchivePath string `json:"archive_path,omitempty"`
+	ImageProof  *ImageProof `json:"image_proof,omitempty"`
+	ExpectedID  string      `json:"expected_id,omitempty"`
+	CurrentID   string      `json:"current_id,omitempty"`
+	Ref         string      `json:"ref,omitempty"`
+	Archive     string      `json:"archive,omitempty"`
+	Exists      bool        `json:"exists"`
+	Action      string      `json:"action"`
+	Error       string      `json:"error,omitempty"`
+	ArchivePath string      `json:"archive_path,omitempty"`
 }
 
 type RestoreResourcePlan struct {

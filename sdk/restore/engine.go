@@ -38,6 +38,12 @@ func (s *MobyEngine) InspectContainer(ctx context.Context, name string) (contain
 }
 
 func (s *MobyEngine) LoadImage(ctx context.Context, inputFile string, output io.Writer) error {
+	_, err := s.LoadImageReceipt(ctx, inputFile, output)
+	return err
+}
+
+// LoadImageReceipt preserves the ID/refs returned for untagged image archives.
+func (s *MobyEngine) LoadImageReceipt(ctx context.Context, inputFile string, output io.Writer) (images.Receipt, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -46,18 +52,18 @@ func (s *MobyEngine) LoadImage(ctx context.Context, inputFile string, output io.
 	}
 	file, err := os.Open(inputFile)
 	if err != nil {
-		return err
+		return images.Receipt{}, err
 	}
 	defer file.Close()
 
-	_, err = (images.Engine{Client: s.cli}).Load(ctx, file, output)
+	receipt, err := (images.Engine{Client: s.cli}).Load(ctx, file, output)
 	if err != nil {
 		// Restore historically prefixes asynchronous daemon errors with "image load".
 		if msg, ok := strings.CutPrefix(err.Error(), "docker load failed: "); ok {
-			return fmt.Errorf("docker image load failed: %s", msg)
+			return receipt, fmt.Errorf("docker image load failed: %s", msg)
 		}
 	}
-	return err
+	return receipt, err
 }
 
 func CopyLoadStream(ctx context.Context, dst io.Writer, src io.Reader) error {
@@ -236,12 +242,16 @@ func (s *MobyEngine) RenameContainer(ctx context.Context, id, name string) error
 
 func (s *MobyEngine) CreateContainer(ctx context.Context, inspect container.InspectResponse, name string) (string, error) {
 	networkingConfig := restoreNetworkingConfig(inspect)
-	resp, err := s.cli.ContainerCreate(ctx, mobyclient.ContainerCreateOptions{
+	opts := mobyclient.ContainerCreateOptions{
 		Config:           inspect.Config,
 		HostConfig:       inspect.HostConfig,
 		NetworkingConfig: networkingConfig,
 		Name:             name,
-	})
+	}
+	if desc := inspect.ImageManifestDescriptor; desc != nil {
+		opts.Platform = desc.Platform
+	}
+	resp, err := s.cli.ContainerCreate(ctx, opts)
 	return resp.ID, err
 }
 

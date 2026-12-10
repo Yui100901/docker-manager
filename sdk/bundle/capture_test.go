@@ -14,12 +14,13 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/moby/moby/api/types/container"
 	moby "github.com/moby/moby/client"
 )
 
 func captureImageArchive(t *testing.T, wrong bool) (string, []byte) {
 	t.Helper()
-	config := []byte("{}")
+	config := []byte(`{"architecture":"amd64","os":"linux"}`)
 	digest := fmt.Sprintf("%x", sha256.Sum256(config))
 	name := "blobs/sha256/" + digest
 	if wrong {
@@ -162,7 +163,7 @@ func TestCaptureFromExplicitEngine(t *testing.T) {
 }
 
 func TestCaptureValidatesContainerdImageIndexIdentity(t *testing.T) {
-	config := []byte("{}")
+	config := []byte(`{"architecture":"amd64","os":"linux"}`)
 	cfg := fmt.Sprintf("%x", sha256.Sum256(config))
 	marshal := func(v any) []byte {
 		b, err := json.Marshal(v)
@@ -189,13 +190,20 @@ func TestCaptureValidatesContainerdImageIndexIdentity(t *testing.T) {
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
+	filename := filepath.Join(t.TempDir(), "image.tar")
+	if err := os.WriteFile(filename, b.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
 	for _, id := range []string{parent, child} {
-		if err := verifyCaptureImage(t.Context(), bytes.NewReader(b.Bytes()), "sha256:"+id); err != nil {
+		if _, _, err := ImageConfig(t.Context(), filename, container.InspectResponse{Image: "sha256:" + id}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	bad, damaged := captureImageArchive(t, true)
-	if err := verifyCaptureImage(t.Context(), bytes.NewReader(damaged), bad); err == nil {
+	if err := os.WriteFile(filename, damaged, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ImageConfig(t.Context(), filename, container.InspectResponse{Image: bad}); err == nil {
 		t.Fatal("mismatched config digest accepted")
 	}
 }

@@ -1,18 +1,13 @@
 package bundle
 
 import (
-	"archive/tar"
-	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -217,7 +212,7 @@ func (c *captureWriter) container(ctx context.Context, dir, ref string, v contai
 	}
 	if !omitImages {
 		e.ImageArchive = "images/image.tar"
-		if err = c.image(ctx, filepath.Join(dir, filepath.FromSlash(e.ImageArchive)), e.Image, v.Image); err != nil {
+		if err = c.image(ctx, filepath.Join(dir, filepath.FromSlash(e.ImageArchive)), e.Image, v); err != nil {
 			return e, err
 		}
 	}
@@ -235,13 +230,13 @@ func (c *captureWriter) resource(dir, kind, name string, value any) (ResourceRef
 	return r, c.json(dir, r.File, value, maxBackupResourceJSONBytes)
 }
 
-func (c *captureWriter) image(ctx context.Context, path, ref, id string) error {
+func (c *captureWriter) image(ctx context.Context, path, ref string, source container.InspectResponse) error {
 	check := func() error {
 		img, e := c.client.ImageInspect(ctx, ref)
 		if e != nil {
 			return e
 		}
-		if img.ID != id {
+		if img.ID != source.Image {
 			return fmt.Errorf("image reference %s no longer matches the container image", ref)
 		}
 		return nil
@@ -265,11 +260,7 @@ func (c *captureWriter) image(ctx context.Context, path, ref, id string) error {
 	// Engine stream never reaches Pack.
 	limit := min(c.bytes.limit-c.bytes.used, maxBackupArchiveFileBytes)
 	reader := &io.LimitedReader{R: stream, N: limit + 1}
-	tee := io.TeeReader(reader, f)
-	err = verifyCaptureImage(ctx, tee, id)
-	if err == nil {
-		err = backupCopyWithContext(ctx, io.Discard, tee)
-	}
+	err = backupCopyWithContext(ctx, f, reader)
 	err = errors.Join(err, f.Close())
 	if err != nil {
 		return err
@@ -284,125 +275,8 @@ func (c *captureWriter) image(ctx context.Context, path, ref, id string) error {
 	if err = c.bytes.Add(size); err != nil {
 		return err
 	}
+	if _, _, err := ImageConfig(ctx, path, source); err != nil {
+		return err
+	}
 	return check()
-}
-
-// The classic image store addresses configs; the containerd store can address
-// OCI indexes/manifests. Verify the requested content and its root reference
-// while spooling the Engine's Docker-compatible archive to private storage.
-func verifyCaptureImage(ctx context.Context, r io.Reader, id string) error {
-	hash, ok := strings.CutPrefix(id, "sha256:")
-	if !ok || len(hash) != 64 {
-		return fmt.Errorf("unsupported image ID %q", id)
-	}
-	matches := func(name string) bool { return name == "blobs/sha256/"+hash || name == hash+".json" }
-	tr := tar.NewReader(r)
-	var namedConfig, identity bool
-	var layers, roots []string
-	indexes := map[string][]string{}
-	members := map[string]bool{}
-	for count := int64(0); ; count++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		h, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("invalid Docker image archive: %w", err)
-		}
-		if count >= maxBackupArchiveEntries || len(h.Name) > maxBackupArchivePathBytes {
-			return errors.New("image archive exceeds member limit")
-		}
-		if h.Typeflag != tar.TypeReg {
-			continue
-		}
-		name := path.Clean(h.Name)
-		members[name] = true
-		switch {
-		case name == "manifest.json":
-			if h.Size > maxBackupManifestJSONBytes {
-				return errors.New("image manifest exceeds limit")
-			}
-			var entries []struct {
-				Config string
-				Layers []string
-			}
-			if err = json.NewDecoder(tr).Decode(&entries); err != nil {
-				return err
-			}
-			for _, e := range entries {
-				if matches(path.Clean(e.Config)) {
-					namedConfig = true
-				}
-				layers = append(layers, e.Layers...)
-			}
-		case name == "index.json" || matches(name) || strings.HasPrefix(name, "blobs/sha256/") && h.Size <= maxBackupResourceJSONBytes:
-			if h.Size > maxBackupResourceJSONBytes {
-				return errors.New("image metadata exceeds limit")
-			}
-			buf := bufio.NewReader(tr)
-			prefix, _ := buf.Peek(1)
-			if name != "index.json" && !matches(name) && string(prefix) != "{" {
-				continue
-			}
-			data, err := io.ReadAll(buf)
-			if err != nil {
-				return err
-			}
-			sum := sha256.Sum256(data)
-			digest := hex.EncodeToString(sum[:])
-			if matches(name) {
-				if digest != hash {
-					return errors.New("image identity digest mismatch")
-				}
-				identity = true
-			}
-			var index struct{ Manifests []struct{ Digest string } }
-			if err = json.Unmarshal(data, &index); err != nil {
-				if name == "index.json" {
-					return err
-				}
-				continue
-			}
-			if len(index.Manifests) == 0 {
-				continue
-			}
-			children := make([]string, 0, len(index.Manifests))
-			for _, child := range index.Manifests {
-				children = append(children, child.Digest)
-			}
-			if name == "index.json" {
-				roots = children
-			} else if name == "blobs/sha256/"+digest {
-				indexes["sha256:"+digest] = children
-			}
-		}
-	}
-	for _, layer := range layers {
-		if !members[path.Clean(layer)] {
-			return errors.New("image archive is missing a referenced layer")
-		}
-	}
-	if !identity {
-		return errors.New("image archive is missing the container image identity")
-	}
-	if namedConfig {
-		return nil
-	}
-	visited := map[string]bool{}
-	for len(roots) > 0 {
-		next := roots[len(roots)-1]
-		roots = roots[:len(roots)-1]
-		if visited[next] {
-			continue
-		}
-		visited[next] = true
-		if next == id {
-			return nil
-		}
-		roots = append(roots, indexes[next]...)
-	}
-	return errors.New("image identity is not referenced by the Docker or OCI manifest")
 }

@@ -12,6 +12,9 @@ import (
 	digest "github.com/opencontainers/go-digest"
 )
 
+// ErrConfigMismatch identifies a different config, independently of daemon or transport errors.
+var ErrConfigMismatch = errors.New("image config mismatch")
+
 // VerifyLoaded checks the exact config imported from the archive. Classic image
 // stores report a config digest as the local image ID. Containerd image stores
 // report a manifest or index ID; export that immutable ID for the chosen platform
@@ -83,7 +86,7 @@ func verifySavedConfig(ctx context.Context, body io.Reader, config digest.Digest
 			}
 			matched = strings.TrimPrefix(entries[0].Config, "./")
 			if matched != classicName && matched != ociName {
-				return errors.New("Engine archive references a different image config")
+				return fmt.Errorf("%w: Engine archive references a different image config", ErrConfigMismatch)
 			}
 		} else {
 			if err := VerifyDigest(data, config, "Engine archive config"); err != nil {
@@ -95,5 +98,5 @@ func verifySavedConfig(ctx context.Context, body io.Reader, config digest.Digest
 			return ctx.Err()
 		}
 	}
-	return errors.New("verified image config not found in Engine archive")
+	return fmt.Errorf("%w: verified image config not found in Engine archive", ErrConfigMismatch)
 }

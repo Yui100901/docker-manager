@@ -32,3 +32,5 @@ Capture includes the full container inspect, Compose configuration, image archiv
 `MaxBytes` limits the combined uncompressed files staged by capture. `StagingDir` selects the parent of its private temporary directory. Packing verifies and stages its own snapshot, and signed or encrypted archives use the same publication protocol as `bundle.Pack`. Inspect and Compose files can contain environment variables and credentials. Supply encryption and signing keys according to the receiving environment’s policy.
 
 The [interoperability matrix](../../integration/bundleinterop/README.md) covers the historical CLI, the current CLI and the public SDK.
+
+When restoring between Docker image stores, the receiving daemon may assign a different local image ID. Restore verifies the archived platform configuration digest before creating a container and records the receiving daemon's identity. A volume receipt records observed metadata and its creation time when available. A metadata match does not attest to the original volume contents.

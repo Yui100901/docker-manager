@@ -2,16 +2,21 @@
 package bundleinterop_test
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -55,6 +60,62 @@ func (f fixture) state() string {
 		parts = append(parts, strings.Join(rows, "\n"))
 	}
 	return strings.Join(parts, "\n---\n")
+}
+
+// Different Engine stores can expose the same runnable image by its config,
+// platform manifest or index digest. Compare the content-addressed configs
+// exported from the two actual container image IDs; those configs bind the
+// architecture, entrypoint, environment and complete ordered layer diff IDs.
+func (f fixture) imageConfigDigests(host string) []string {
+	f.t.Helper()
+	imageID := f.must("docker", host, "inspect", "-f", "{{.Image}}", "sdk-media-app")
+	archive := filepath.Join(f.t.TempDir(), "image.tar")
+	f.must("docker", host, "image", "save", "--output", archive, imageID)
+	file, err := os.Open(archive)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer file.Close()
+	r := tar.NewReader(file)
+	var manifest []struct{ Config string }
+	digests := make(map[string]string)
+	for {
+		h, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		if h.Typeflag != tar.TypeReg {
+			continue
+		}
+		name := path.Clean(h.Name)
+		if name == "manifest.json" {
+			if err = json.NewDecoder(r).Decode(&manifest); err != nil {
+				f.t.Fatal(err)
+			}
+			continue
+		}
+		hash := sha256.New()
+		if _, err = io.Copy(hash, r); err != nil {
+			f.t.Fatal(err)
+		}
+		digests[name] = hex.EncodeToString(hash.Sum(nil))
+	}
+	if len(manifest) == 0 {
+		f.t.Fatal("Engine export is missing the Docker manifest")
+	}
+	out := make([]string, 0, len(manifest))
+	for _, image := range manifest {
+		digest := digests[path.Clean(image.Config)]
+		if digest == "" {
+			f.t.Fatalf("Engine export is missing config %s", image.Config)
+		}
+		out = append(out, digest)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 type credentials struct {
@@ -182,14 +243,20 @@ func TestBundleInteroperability(t *testing.T) {
 	checkCopy := func() {
 		t.Helper()
 		for _, host := range []string{f.source, f.target} {
+			if got := f.must("docker", host, "port", "sdk-media-app", "8080/tcp"); got != "127.0.0.1:34567" {
+				t.Fatalf("unexpected service port on %s: %s", host, got)
+			}
+			if got := f.must("docker", host, "inspect", "-f", `{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{.Name}}{{end}}{{end}}`, "sdk-media-app"); got != "volume sdk-media-vol" {
+				t.Fatalf("unexpected /data mount on %s: %s", host, got)
+			}
 			if f.must("docker", host, "network", "inspect", "-f", `{{index .Labels "sdk.fixture"}}`, "sdk-media-net") != "network" || f.must("docker", host, "volume", "inspect", "-f", `{{index .Labels "sdk.fixture"}}`, "sdk-media-vol") != "volume" {
 				t.Fatal("lost network or volume metadata")
 			}
 		}
-		srcImage := f.must("docker", f.source, "inspect", "-f", "{{.Image}}", "sdk-media-app")
-		dstImage := f.must("docker", f.target, "inspect", "-f", "{{.Image}}", "sdk-media-app")
-		if srcImage != dstImage {
-			t.Fatal("restored image identity differs")
+		sourceConfigs := f.imageConfigDigests(f.source)
+		targetConfigs := f.imageConfigDigests(f.target)
+		if !slices.Equal(sourceConfigs, targetConfigs) {
+			t.Fatalf("restored image configuration and layer identity differ: source=%v target=%v", sourceConfigs, targetConfigs)
 		}
 		f.must("docker", f.source, "exec", "sdk-media-app", "test", "-s", "/data/source-only")
 		f.must("docker", f.target, "exec", "sdk-media-app", "test", "!", "-e", "/data/source-only")

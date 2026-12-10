@@ -2,6 +2,7 @@ package restore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -148,25 +149,20 @@ func restoreImagePlan(ctx context.Context, svc Engine, entryDir string, entry bu
 	if imageRef == "" {
 		return plan
 	}
-	exists, err := svc.ImageExists(ctx, imageRef)
+	want, err := expectedImage(ctx, svc, entryDir, entry, inspect)
 	if err != nil {
-		plan.Error = err.Error()
+		plan.Action, plan.Error = "error", err.Error()
 		return plan
 	}
-	plan.Exists = exists
-	if p, ok := unwrapEngine(svc).(imageReader); ok && exists {
-		id, err := p.ImageIdentity(ctx, imageRef)
-		if err != nil {
-			plan.Action = "error"
-			plan.Error = err.Error()
-			return plan
-		}
-		plan.CurrentID = id
-		if inspect.Image != "" && inspect.Image != id {
+	plan.ImageProof = want.proof
+	id, exists, err := want.resolve(ctx, svc, imageRef)
+	plan.Exists, plan.CurrentID = exists, id
+	if err != nil {
+		plan.Action, plan.Error = "error", err.Error()
+		if errors.Is(err, ErrConflict) {
 			plan.Action = "conflict"
-			plan.Error = fmt.Sprintf("%v: tag identifies %s, expected %s", ErrConflict, id, inspect.Image)
-			return plan
 		}
+		return plan
 	}
 	if exists && entry.ImageArchive == "" {
 		plan.Action = "reuse"

@@ -32,6 +32,9 @@ type Item struct {
 	Owner, OriginalID, CandidateID, CandidateName, RollbackName string
 	WasRunning                                                  bool
 	ID, Fingerprint                                             string
+	ImageProof                                                  *ImageProof `json:"image_proof,omitempty"`
+	ImageLookup                                                 string      `json:"image_lookup,omitempty"`
+	VolumeCreatedAt                                             string      `json:"volume_created_at,omitempty"`
 	Outcome                                                     Outcome
 }
 type Receipt struct {
@@ -103,13 +106,15 @@ func Reconcile(ctx context.Context, e Engine, item Item) (Observation, error) {
 	var err error
 	switch item.Kind {
 	case "image":
-		if p, ok := unwrapEngine(e).(imageReader); ok {
-			o.ID, err = p.ImageIdentity(ctx, item.Name)
-			o.Exists = err == nil
-			o.Matches = o.Exists && (item.ID == "" || o.ID == item.ID)
-		} else {
-			o.Exists, err = e.ImageExists(ctx, item.Name)
-			o.Matches = o.Exists && item.ID == ""
+		want := imageExpectation{sourceID: item.ID, proof: item.ImageProof}
+		ref := item.Name
+		if item.ImageLookup != "" {
+			ref = item.ImageLookup
+		}
+		o.ID, o.Exists, err = want.resolve(ctx, e, ref)
+		o.Matches = o.Exists && err == nil
+		if errors.Is(err, ErrConflict) {
+			return o, nil
 		}
 	case "network":
 		n, readErr := e.InspectNetwork(ctx, item.Name)
@@ -124,7 +129,7 @@ func Reconcile(ctx context.Context, e Engine, item Item) (Observation, error) {
 		o.ID = v.Name
 		o.Name = v.Name
 		o.Exists = err == nil
-		o.Matches = o.Exists && fingerprint(newRestoreVolumeFingerprint(v)) == item.Fingerprint
+		o.Matches = o.Exists && (item.VolumeCreatedAt == "" || v.CreatedAt == item.VolumeCreatedAt) && fingerprint(newRestoreVolumeFingerprint(v)) == item.Fingerprint
 	case "container":
 		if item.OriginalID != "" {
 			old, readErr := e.InspectContainer(ctx, item.OriginalID)

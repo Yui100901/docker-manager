@@ -317,7 +317,14 @@ func ValidateSet(ctx context.Context, svc Engine, preparedBackups []*bundle.Arch
 				return fmt.Errorf("%w: duplicate target container %s", ErrInvalidManifest, targetName)
 			}
 			names[targetName] = true
-			if err := checkImageIdentity(ctx, svc, inspect); err != nil {
+			want, err := expectedImage(ctx, svc, entryDir, entry, inspect)
+			if err != nil {
+				return err
+			}
+			if opts.imageExpectations != nil {
+				opts.imageExpectations[targetName] = want
+			}
+			if _, _, err := want.resolve(ctx, svc, inspect.Config.Image); err != nil {
 				return err
 			}
 			for _, binding := range restoreContainerHostPortBindings(inspect, targetName) {

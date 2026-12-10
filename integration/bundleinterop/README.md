@@ -10,7 +10,7 @@ The live test starts a Docker application and sidecar on one Engine and restores
 
 The SDK also captures the app and sidecar together with image export disabled and verifies both manifest entries.
 
-Both restore paths check the source and target image IDs, network and volume labels, and the service process. The target volume starts empty. A dm format v1 backup describes volume metadata and carries no volume file contents.
+Both restore paths compare the SHA-256 digests of the image configs exported from the source and target containers, including their ordered layer diff IDs. They also check the network and volume labels, and the service process. The target volume starts empty. A dm format v1 backup describes volume metadata and carries no volume file contents.
 
 The matrix exercises a missing part, a damaged part, an untrusted signer, a wrong passphrase, an expanded-size limit and an occupied container name. The failed requests must leave the receiving Engine's inventory intact. A separate interruption at the container creation boundary checks recovery against an unrelated container occupying the candidate name.
 

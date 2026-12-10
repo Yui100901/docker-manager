@@ -7,9 +7,9 @@ import (
 	"strings"
 
 	"github.com/Yui100901/docker-manager/sdk/bundle"
-	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
+	oci "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
 func executeEntry(ctx context.Context, svc Engine, backupDir string, entry bundle.Container, expectedTargets map[string]string, opts Options) error {
@@ -77,7 +77,13 @@ func executeEntry(ctx context.Context, svc Engine, backupDir string, entry bundl
 		}
 	}
 
-	if err := checkImageIdentity(ctx, svc, inspect); err != nil {
+	want, reviewed := opts.imageExpectations[targetName]
+	if !reviewed {
+		return fmt.Errorf("missing reviewed image identity for %s", targetName)
+	}
+	imageRef := inspect.Config.Image
+	localID, imageExists, err := want.resolve(ctx, svc, imageRef)
+	if err != nil {
 		return err
 	}
 	if entry.ImageArchive != "" {
@@ -88,30 +94,25 @@ func executeEntry(ctx context.Context, svc Engine, backupDir string, entry bundl
 		if err != nil {
 			return err
 		}
-		item := Item{Kind: "image", Name: inspect.Config.Image, Step: "load", ID: inspect.Image}
+		item := Item{Kind: "image", Name: inspect.Config.Image, Step: "load", ID: inspect.Image, ImageProof: want.proof}
 		if err := opts.write(ctx, item); err != nil {
 			return err
 		}
-		if err := svc.LoadImage(ctx, imagePath, opts.Output); err != nil {
+		loaded, err := loadImage(ctx, svc, imagePath, opts.Output)
+		if err != nil {
 			return fmt.Errorf("load image archive %s: %w", imagePath, err)
 		}
-		imageRef := inspect.Config.Image
-		imageExists, err := svc.ImageExists(ctx, imageRef)
+		var lookup string
+		localID, lookup, err = want.loaded(ctx, svc, imageRef, loaded)
 		if err != nil {
 			return fmt.Errorf("verify loaded image %s: %w", imageRef, err)
 		}
-		if reader, ok := unwrapEngine(svc).(imageReader); ok && inspect.Image != "" {
-			id, err := reader.ImageIdentity(ctx, imageRef)
-			if err != nil {
-				return err
-			}
-			if id != inspect.Image {
-				return fmt.Errorf("image %s differs from the archived identity", imageRef)
-			}
-			item.ID = id
+		imageExists = true
+		if lookup != imageRef {
+			item.ImageLookup = lookup
 		}
-		if !imageExists {
-			return fmt.Errorf("image archive %s did not load required image %s", imagePath, imageRef)
+		if localID != "" {
+			item.ID = localID
 		}
 		item.Outcome = Committed
 		if err := opts.write(ctx, item); err != nil {
@@ -119,6 +120,17 @@ func executeEntry(ctx context.Context, svc Engine, backupDir string, entry bundl
 		}
 	}
 
+	if !imageExists {
+		return fmt.Errorf("required image %s is missing", imageRef)
+	}
+	if localID != "" {
+		config := *inspect.Config
+		config.Image = localID
+		inspect.Config = &config
+	}
+	if want.proof != nil {
+		inspect.ImageManifestDescriptor = &oci.Descriptor{Platform: &want.proof.Platform}
+	}
 	for _, ref := range entry.Networks {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -167,6 +179,7 @@ func executeEntry(ctx context.Context, svc Engine, backupDir string, entry bundl
 		}
 		item.Fingerprint = fingerprint(newRestoreVolumeFingerprint(actual))
 		item.ID = actual.Name
+		item.VolumeCreatedAt = actual.CreatedAt
 		item.Outcome = Committed
 		if err := opts.write(ctx, item); err != nil {
 			return err
@@ -233,22 +246,4 @@ func restoreNetworkingConfig(inspect container.InspectResponse) *network.Network
 		return nil
 	}
 	return &network.NetworkingConfig{EndpointsConfig: endpoints}
-}
-
-func checkImageIdentity(ctx context.Context, e Engine, source container.InspectResponse) error {
-	reader, ok := unwrapEngine(e).(imageReader)
-	if !ok || source.Image == "" || source.Config == nil || source.Config.Image == "" {
-		return nil
-	}
-	id, err := reader.ImageIdentity(ctx, source.Config.Image)
-	if cerrdefs.IsNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if id != source.Image {
-		return fmt.Errorf("%w: existing image %s resolves to %s, archive expects %s", ErrConflict, source.Config.Image, id, source.Image)
-	}
-	return nil
 }

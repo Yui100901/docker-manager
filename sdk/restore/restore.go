@@ -25,8 +25,9 @@ type Options struct {
 	Logf                                            func(string, ...any)
 	// Record persists an intention before each effect and its observation afterwards.
 	// Returning an error stops the operation; use Reconcile on the saved item after reconnecting.
-	Record func(context.Context, Item) error
-	op     *operation
+	Record            func(context.Context, Item) error
+	op                *operation
+	imageExpectations map[string]imageExpectation
 }
 
 func (o Options) logf(f string, args ...any) {
@@ -69,6 +70,15 @@ func Preview(ctx context.Context, e Engine, a *bundle.Archive, o Options) (PlanR
 	return preview(ctx, e, a.Dir, o.Source, a.Checksum, a.Signature, a.Manifest, o)
 }
 
+// AllowMissingChecksums opens historical media for inspection. A caller that has
+// independently verified the source can explicitly reopen it with SkipChecksum.
+func checkConfirmedMedia(a *bundle.Archive) error {
+	if a.Checksum == "missing" {
+		return fmt.Errorf("%w: checksums.txt is required for confirmed restore", bundle.ErrChecksum)
+	}
+	return nil
+}
+
 // Prepare validates the whole archive and fixes all target identities before any effect.
 func Prepare(ctx context.Context, e Engine, a *bundle.Archive, o Options) (*Prepared, error) {
 	if a == nil || e == nil {
@@ -78,6 +88,9 @@ func Prepare(ctx context.Context, e Engine, a *bundle.Archive, o Options) (*Prep
 		return nil, err
 	}
 	o.DryRun = false
+	if err := checkConfirmedMedia(a); err != nil {
+		return nil, err
+	}
 	if len(a.Manifest.Containers) == 0 {
 		return nil, fmt.Errorf("manifest does not contain any containers")
 	}
@@ -116,11 +129,15 @@ func ApplyReviewed(ctx context.Context, e Engine, daemonID string, a *bundle.Arc
 	if a == nil || e == nil {
 		return Receipt{}, fmt.Errorf("archive and engine required")
 	}
+	if err := checkConfirmedMedia(a); err != nil {
+		return Receipt{}, err
+	}
 	if err := verifyDaemon(ctx, e, daemonID); err != nil {
 		return Receipt{DaemonID: daemonID, Outcome: Pending}, err
 	}
 	op := &operation{Receipt: Receipt{DaemonID: daemonID, Outcome: Pending}, record: o.Record}
 	o.op = op
+	o.imageExpectations = make(map[string]imageExpectation)
 	o.DryRun = false
 	if o.Output == nil {
 		o.Output = io.Discard
