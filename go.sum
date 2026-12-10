@@ -2,8 +2,8 @@ github.com/Microsoft/go-winio v0.6.2 h1:F2VQgta7ecxGYO8k3ZZz3RS8fVIXVxONVUPlNERo
 github.com/Microsoft/go-winio v0.6.2/go.mod h1:yd8OoFMLzJbo9gZq8j5qaps8bJ9aShtEA8Ipt1oGCvU=
 github.com/Yui100901/MyGo v1.1.15 h1:uftLEXkW6nTs8KTLKRJ+ksKF/FeDiMDu9vJHKnC7CNY=
 github.com/Yui100901/MyGo v1.1.15/go.mod h1:7RONV0nXIPubGO0g0DCd1zrZ04J5ve0tBcPqiSrrhqE=
-github.com/Yui100901/docker-manager/sdk v0.6.1 h1:6y3Tw94iW4aw+N3/dLeuFAjadpJzv9ks68QYUKgXYZA=
-github.com/Yui100901/docker-manager/sdk v0.6.1/go.mod h1:NTfSHAkhe84QuX8qFEkjZodVC5q/ubcr0EFITOq+WSc=
+github.com/Yui100901/docker-manager/sdk v0.6.2 h1:wzrhc9oVYso1LSEdtQWEkd0yaOUnU73VehhVyvrtQKU=
+github.com/Yui100901/docker-manager/sdk v0.6.2/go.mod h1:NTfSHAkhe84QuX8qFEkjZodVC5q/ubcr0EFITOq+WSc=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
 github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
 github.com/containerd/errdefs v1.0.0 h1:tg5yIfIlQIrxYtu9ajqY42W3lpS19XqdxRQeEwYG8PI=
