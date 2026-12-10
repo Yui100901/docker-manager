@@ -1,48 +1,38 @@
-package diagnostics
+package prune
 
 import (
 	"context"
 	"fmt"
 	"time"
 
-	"docker-manager/internal/docker"
-
 	mobyclient "github.com/moby/moby/client"
 )
 
-func pruneDiskUsageOptions(scope PruneScope) mobyclient.DiskUsageOptions {
+func UsageOptions(scope Scope) mobyclient.DiskUsageOptions {
 	if len(scope.Only) == 0 {
 		return mobyclient.DiskUsageOptions{}
 	}
 	return mobyclient.DiskUsageOptions{
-		Containers: scope.includes(pruneKindContainer),
-		Images:     scope.includes(pruneKindImage),
-		Volumes:    scope.includes(pruneKindVolume),
-		BuildCache: scope.includes(pruneKindBuildCache),
+		Containers: scope.Includes(pruneKindContainer),
+		Images:     scope.Includes(pruneKindImage),
+		Volumes:    scope.Includes(pruneKindVolume),
+		BuildCache: scope.Includes(pruneKindBuildCache),
 	}
 }
 
-func buildPruneReport(usage pruneDiskUsage, scope PruneScope) PruneReport {
-	report, _ := buildPruneReportWithContext(context.Background(), usage, scope)
-	return report
-}
-
-func buildPruneReportWithContext(ctx context.Context, usage pruneDiskUsage, scope PruneScope) (PruneReport, error) {
-	return buildPruneReportWithVolumeRefs(ctx, usage, scope, nil, nil)
-}
-
-func buildPruneReportWithVolumeRefs(ctx context.Context, usage pruneDiskUsage, scope PruneScope, volumeRefs map[string][]VolumeContainerRef, warnings []string) (PruneReport, error) {
+func BuildPlan(ctx context.Context, endpoint string, usage DiskUsage, scope Scope, volumeRefs map[string][]string, warnings []string) (Plan, error) {
 	snapshotTime := time.Now()
 	resolvedScope, err := resolvePruneScopeUntil(scope, snapshotTime)
 	if err != nil {
-		return PruneReport{}, err
+		return Plan{}, err
 	}
 	scope = resolvedScope
-	report := PruneReport{
-		GeneratedAt:    snapshotTime.Format(time.RFC3339),
-		DockerEndpoint: docker.Endpoint(),
-		Scope:          scope,
-		Warnings:       append([]string(nil), warnings...),
+	report := Plan{
+		GeneratedAt:      snapshotTime.Format(time.RFC3339),
+		DockerEndpoint:   endpoint,
+		VolumeReferences: volumeRefs,
+		Scope:            scope,
+		Warnings:         append([]string(nil), warnings...),
 	}
 	seenContainers := make(map[string]struct{})
 	seenImages := make(map[string]struct{})
@@ -53,17 +43,17 @@ func buildPruneReportWithVolumeRefs(ctx context.Context, usage pruneDiskUsage, s
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
-		if c == nil || c.State == "running" {
+		if c == nil || !stopped(string(c.State)) {
 			continue
 		}
-		if !scope.includes(pruneKindContainer) || !scope.matchesLabels(c.Labels) || !scope.matchesCreatedUnix(c.Created) {
+		if !scope.Includes(pruneKindContainer) || !scope.matchesLabels(c.Labels) || !scope.matchesCreatedUnix(c.Created) {
 			continue
 		}
 		if _, duplicate := seenContainers[c.ID]; duplicate {
 			continue
 		}
 		seenContainers[c.ID] = struct{}{}
-		report.StoppedContainers = append(report.StoppedContainers, PruneContainerRef{
+		report.StoppedContainers = append(report.StoppedContainers, Container{
 			ID:     c.ID,
 			Name:   firstContainerName(c.Names),
 			Image:  c.Image,
@@ -79,7 +69,7 @@ func buildPruneReportWithVolumeRefs(ctx context.Context, usage pruneDiskUsage, s
 		if img == nil || !isDanglingImage(img) {
 			continue
 		}
-		if !scope.includes(pruneKindImage) || !scope.matchesLabels(img.Labels) || !scope.matchesCreatedUnix(img.Created) {
+		if !scope.Includes(pruneKindImage) || !scope.matchesLabels(img.Labels) || !scope.matchesCreatedUnix(img.Created) {
 			continue
 		}
 		imageKey := normalizedPruneImageID(img.ID)
@@ -87,7 +77,7 @@ func buildPruneReportWithVolumeRefs(ctx context.Context, usage pruneDiskUsage, s
 			continue
 		}
 		seenImages[imageKey] = struct{}{}
-		report.DanglingImages = append(report.DanglingImages, PruneImageRef{
+		report.DanglingImages = append(report.DanglingImages, Image{
 			ID:       img.ID,
 			RepoTags: cleanRepoTags(img.RepoTags),
 			Size:     img.Size,
@@ -101,7 +91,7 @@ func buildPruneReportWithVolumeRefs(ctx context.Context, usage pruneDiskUsage, s
 		if vol == nil || vol.UsageData == nil || vol.UsageData.RefCount != 0 {
 			continue
 		}
-		if !scope.includes(pruneKindVolume) || !scope.matchesLabels(vol.Labels) || !scope.matchesCreatedString(vol.CreatedAt) {
+		if !scope.Includes(pruneKindVolume) || !scope.matchesLabels(vol.Labels) || !scope.matchesCreatedString(vol.CreatedAt) {
 			continue
 		}
 		if refs := volumeRefs[vol.Name]; len(refs) > 0 {
@@ -112,12 +102,12 @@ func buildPruneReportWithVolumeRefs(ctx context.Context, usage pruneDiskUsage, s
 			continue
 		}
 		seenVolumes[vol.Name] = struct{}{}
-		report.UnusedVolumes = append(report.UnusedVolumes, PruneVolumeRef{
+		report.UnusedVolumes = append(report.UnusedVolumes, Volume{
 			Name:     vol.Name,
 			Driver:   vol.Driver,
 			Size:     vol.UsageData.Size,
 			RefCount: vol.UsageData.RefCount,
-			snapshot: newPruneVolumeSnapshot(vol),
+			Snapshot: SnapshotVolume(vol),
 		})
 		addPositiveSize(&report.EstimatedBytes, vol.UsageData.Size)
 	}
@@ -128,7 +118,7 @@ func buildPruneReportWithVolumeRefs(ctx context.Context, usage pruneDiskUsage, s
 		if cache == nil || cache.InUse {
 			continue
 		}
-		if !scope.includesBuildCache() {
+		if !scope.IncludesBuildCache() {
 			continue
 		}
 		if hasBuildCacheCutoff && cache.LastUsedAt != nil && cache.LastUsedAt.After(buildCacheCutoff) {
@@ -138,12 +128,12 @@ func buildPruneReportWithVolumeRefs(ctx context.Context, usage pruneDiskUsage, s
 			continue
 		}
 		seenBuildCaches[cache.ID] = struct{}{}
-		report.BuildCaches = append(report.BuildCaches, PruneBuildCacheRef{
+		report.BuildCaches = append(report.BuildCaches, BuildCache{
 			ID:          cache.ID,
 			Type:        cache.Type,
 			Description: cache.Description,
 			Size:        cache.Size,
-			snapshot:    newPruneBuildCacheSnapshot(cache, buildCacheCutoff, hasBuildCacheCutoff),
+			Snapshot:    SnapshotCache(cache, buildCacheCutoff, hasBuildCacheCutoff),
 		})
 		addPositiveSize(&report.EstimatedBytes, cache.Size)
 	}

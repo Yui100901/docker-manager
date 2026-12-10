@@ -7,6 +7,7 @@ import (
 	"docker-manager/internal/docker"
 	"encoding/json"
 	"errors"
+	"github.com/Yui100901/docker-manager/sdk/prune"
 	"strings"
 	"sync"
 	"testing"
@@ -98,7 +99,7 @@ func (f *fakePruneDockerService) InspectImage(ctx context.Context, id string) (i
 		return inspect, nil
 	}
 	for _, candidate := range f.usage.Images {
-		if candidate != nil && samePruneImageID(candidate.ID, id) {
+		if candidate != nil && prune.SameImageID(candidate.ID, id) {
 			return image.InspectResponse{ID: candidate.ID, RepoTags: append([]string(nil), candidate.RepoTags...)}, nil
 		}
 	}
@@ -231,8 +232,8 @@ func TestBuildPruneReportAppliesUntilToBuildCacheLastUsedAt(t *testing.T) {
 		t.Fatalf("EstimatedBytes = %d, want 110", report.EstimatedBytes)
 	}
 	for _, candidate := range report.BuildCaches {
-		if candidate.snapshot == nil || !candidate.snapshot.HasUntilCutoff || !candidate.snapshot.UntilCutoff.Equal(cutoff) {
-			t.Fatalf("candidate %q snapshot = %#v, want fixed cutoff %s", candidate.ID, candidate.snapshot, cutoff)
+		if candidate.Snapshot == nil || !candidate.Snapshot.HasUntilCutoff || !candidate.Snapshot.UntilCutoff.Equal(cutoff) {
+			t.Fatalf("candidate %q snapshot = %#v, want fixed cutoff %s", candidate.ID, candidate.Snapshot, cutoff)
 		}
 	}
 }
@@ -508,8 +509,8 @@ func TestApplyPruneReportRejectsReferencedVolume(t *testing.T) {
 		},
 	}
 
-	result, err := applyPruneReport(context.Background(), fake, PruneReport{
-		UnusedVolumes: []PruneVolumeRef{{Name: "data", snapshot: newPruneVolumeSnapshot(volumeSnapshot)}},
+	result, err := applyPruneReport(context.Background(), fake, PruneReport{NonAtomicDeleteAcknowledged: true,
+		UnusedVolumes: []PruneVolumeRef{{Name: "data", Snapshot: prune.SnapshotVolume(volumeSnapshot)}},
 	})
 	if err == nil {
 		t.Fatal("applyPruneReport() error = nil, want referenced-volume failure")
@@ -773,7 +774,7 @@ func TestApplyPruneReportContinuesAfterCandidateFailure(t *testing.T) {
 		"remove-container:first": errors.New("container became busy"),
 	}}
 
-	result, err := applyPruneReport(context.Background(), fake, PruneReport{
+	result, err := applyPruneReport(context.Background(), fake, PruneReport{NonAtomicDeleteAcknowledged: true,
 		StoppedContainers: []PruneContainerRef{{ID: "first", Size: 10}, {ID: "second", Size: 20}},
 		DanglingImages:    []PruneImageRef{{ID: imageID, Size: 30}},
 	})
@@ -804,7 +805,7 @@ func TestApplyPruneReportStopsAfterCancellationBetweenCandidates(t *testing.T) {
 		}
 	}
 
-	result, err := applyPruneReport(ctx, fake, PruneReport{
+	result, err := applyPruneReport(ctx, fake, PruneReport{NonAtomicDeleteAcknowledged: true,
 		StoppedContainers: []PruneContainerRef{{ID: "first"}, {ID: "second"}},
 		DanglingImages:    []PruneImageRef{{ID: "sha256:later"}},
 	})
@@ -829,7 +830,7 @@ func TestApplyPruneReportDoesNotDeleteAfterCanceledSafetyInspect(t *testing.T) {
 		}
 	}
 
-	result, err := applyPruneReport(ctx, fake, PruneReport{
+	result, err := applyPruneReport(ctx, fake, PruneReport{NonAtomicDeleteAcknowledged: true,
 		DanglingImages: []PruneImageRef{{ID: imageID}},
 	})
 	if !errors.Is(err, context.Canceled) {
@@ -901,7 +902,7 @@ func TestApplyPruneReportRejectsImageThatIsNoLongerDangling(t *testing.T) {
 		imageID: {ID: imageID, RepoTags: []string{"repo:new-tag"}},
 	}}
 
-	result, err := applyPruneReport(context.Background(), fake, PruneReport{
+	result, err := applyPruneReport(context.Background(), fake, PruneReport{NonAtomicDeleteAcknowledged: true,
 		DanglingImages: []PruneImageRef{{ID: imageID}},
 	})
 	if err == nil || len(result.Failures) != 1 || !strings.Contains(result.Failures[0].Error, "no longer dangling") {
@@ -918,8 +919,8 @@ func TestApplyPruneReportRejectsRecreatedVolume(t *testing.T) {
 	after.CreatedAt = "2026-08-17T10:01:00Z"
 	fake := &fakePruneDockerService{volumeInspects: map[string]volume.Volume{"data": after}}
 
-	result, err := applyPruneReport(context.Background(), fake, PruneReport{
-		UnusedVolumes: []PruneVolumeRef{{Name: "data", snapshot: newPruneVolumeSnapshot(before)}},
+	result, err := applyPruneReport(context.Background(), fake, PruneReport{NonAtomicDeleteAcknowledged: true,
+		UnusedVolumes: []PruneVolumeRef{{Name: "data", Snapshot: prune.SnapshotVolume(before)}},
 	})
 	if err == nil || len(result.Failures) != 1 || !strings.Contains(result.Failures[0].Error, "identity changed") {
 		t.Fatalf("result = %#v error = %v, want recreated-volume failure", result, err)
@@ -972,7 +973,7 @@ func TestApplyPruneReportRequiresBuildCacheDeletionConfirmationWhenRecordStillEx
 		cacheID: {},
 	}}
 
-	result, err := applyPruneReport(context.Background(), fake, PruneReport{
+	result, err := applyPruneReport(context.Background(), fake, PruneReport{NonAtomicDeleteAcknowledged: true,
 		BuildCaches: []PruneBuildCacheRef{testPruneBuildCacheRef(cache, time.Time{}, false)},
 	})
 	if err == nil {
@@ -994,7 +995,7 @@ func TestApplyPruneReportConfirmsUnreportedBuildCacheDeletionByDiskUsage(t *test
 		cacheReports:     map[string]*build.CachePruneReport{cacheID: {}},
 	}
 
-	result, err := applyPruneReport(context.Background(), fake, PruneReport{
+	result, err := applyPruneReport(context.Background(), fake, PruneReport{NonAtomicDeleteAcknowledged: true,
 		BuildCaches: []PruneBuildCacheRef{testPruneBuildCacheRef(cache, time.Time{}, false)},
 	})
 	if err != nil {
@@ -1017,7 +1018,7 @@ func TestApplyPruneReportRecordsUnknownWhenUnreportedBuildCacheCannotBeVerified(
 		cacheReports:     map[string]*build.CachePruneReport{cacheID: {}},
 	}
 
-	result, err := applyPruneReport(context.Background(), fake, PruneReport{
+	result, err := applyPruneReport(context.Background(), fake, PruneReport{NonAtomicDeleteAcknowledged: true,
 		BuildCaches: []PruneBuildCacheRef{testPruneBuildCacheRef(cache, time.Time{}, false)},
 	})
 	if err == nil {
@@ -1039,7 +1040,7 @@ func TestApplyPruneReportReportsBuildCacheDeletionOutsideSnapshot(t *testing.T) 
 		},
 	}}
 
-	result, err := applyPruneReport(context.Background(), fake, PruneReport{
+	result, err := applyPruneReport(context.Background(), fake, PruneReport{NonAtomicDeleteAcknowledged: true,
 		BuildCaches: []PruneBuildCacheRef{testPruneBuildCacheRef(cache, time.Time{}, false)},
 	})
 	if err == nil {
@@ -1068,7 +1069,7 @@ func TestApplyPruneReportReportsAndDeduplicatesExtraBuildCacheFromSnapshot(t *te
 		},
 	}}
 
-	result, err := applyPruneReport(context.Background(), fake, PruneReport{
+	result, err := applyPruneReport(context.Background(), fake, PruneReport{NonAtomicDeleteAcknowledged: true,
 		BuildCaches: []PruneBuildCacheRef{
 			testPruneBuildCacheRef(first, time.Time{}, false),
 			testPruneBuildCacheRef(second, time.Time{}, false),
@@ -1094,7 +1095,7 @@ func TestApplyPruneReportReportsAndDeduplicatesExtraBuildCacheFromSnapshot(t *te
 
 func TestApplyPruneReportDeduplicatesDirectCandidates(t *testing.T) {
 	fake := &fakePruneDockerService{}
-	result, err := applyPruneReport(context.Background(), fake, PruneReport{
+	result, err := applyPruneReport(context.Background(), fake, PruneReport{NonAtomicDeleteAcknowledged: true,
 		StoppedContainers: []PruneContainerRef{{ID: "container", Size: 10}, {ID: "container", Size: 999}},
 	})
 	if err != nil {
@@ -1114,7 +1115,7 @@ func TestApplyPruneReportCancellationRechecksAndConfirmsRemoval(t *testing.T) {
 		"inspect-container:container": cerrdefs.ErrNotFound,
 	}}
 
-	result, err := applyPruneReport(context.Background(), fake, PruneReport{
+	result, err := applyPruneReport(context.Background(), fake, PruneReport{NonAtomicDeleteAcknowledged: true,
 		StoppedContainers: []PruneContainerRef{{ID: "container", Size: 10}},
 	})
 	if !errors.Is(err, context.Canceled) {
@@ -1133,7 +1134,7 @@ func TestApplyPruneReportCancellationRechecksAndConfirmsResourceStillExists(t *t
 		"remove-container:container": context.DeadlineExceeded,
 	}}
 
-	result, err := applyPruneReport(context.Background(), fake, PruneReport{
+	result, err := applyPruneReport(context.Background(), fake, PruneReport{NonAtomicDeleteAcknowledged: true,
 		StoppedContainers: []PruneContainerRef{{ID: "container"}},
 	})
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -1157,7 +1158,7 @@ func TestApplyPruneReportCancellationRecordsUnknownWhenRecheckFails(t *testing.T
 		}
 	}
 
-	result, err := applyPruneReport(context.Background(), fake, PruneReport{
+	result, err := applyPruneReport(context.Background(), fake, PruneReport{NonAtomicDeleteAcknowledged: true,
 		DanglingImages: []PruneImageRef{{ID: imageID}},
 	})
 	if !errors.Is(err, context.Canceled) {
@@ -1177,7 +1178,7 @@ func TestApplyPruneReportTransportErrorUsesVerifiedRemovalOutcome(t *testing.T) 
 		"inspect-container:container": cerrdefs.ErrNotFound,
 	}}
 
-	result, err := applyPruneReport(context.Background(), fake, PruneReport{
+	result, err := applyPruneReport(context.Background(), fake, PruneReport{NonAtomicDeleteAcknowledged: true,
 		StoppedContainers: []PruneContainerRef{{ID: "container", Size: 10}},
 	})
 	if err != nil {
@@ -1197,7 +1198,7 @@ func TestApplyPruneReportTransportErrorRecordsUnknownWhenVerificationFails(t *te
 		"inspect-container:container": errors.New("daemon unavailable"),
 	}}
 
-	result, err := applyPruneReport(context.Background(), fake, PruneReport{
+	result, err := applyPruneReport(context.Background(), fake, PruneReport{NonAtomicDeleteAcknowledged: true,
 		StoppedContainers: []PruneContainerRef{{ID: "container"}},
 	})
 	if err == nil {
@@ -1222,7 +1223,7 @@ func TestApplyPruneReportBuildCacheCancellationRechecksDiskUsage(t *testing.T) {
 		},
 	}
 
-	result, err := applyPruneReport(context.Background(), fake, PruneReport{
+	result, err := applyPruneReport(context.Background(), fake, PruneReport{NonAtomicDeleteAcknowledged: true,
 		BuildCaches: []PruneBuildCacheRef{testPruneBuildCacheRef(cache, time.Time{}, false)},
 	})
 	if !errors.Is(err, context.Canceled) {
@@ -1251,7 +1252,7 @@ func TestApplyPruneReportBuildCacheCancellationRecordsUnknownWhenDiskUsageFails(
 		},
 	}
 
-	result, err := applyPruneReport(context.Background(), fake, PruneReport{
+	result, err := applyPruneReport(context.Background(), fake, PruneReport{NonAtomicDeleteAcknowledged: true,
 		BuildCaches: []PruneBuildCacheRef{testPruneBuildCacheRef(cache, time.Time{}, false)},
 	})
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -1412,6 +1413,6 @@ func testPruneBuildCacheRef(cache *build.CacheRecord, cutoff time.Time, hasCutof
 		ID:       cache.ID,
 		Type:     cache.Type,
 		Size:     cache.Size,
-		snapshot: newPruneBuildCacheSnapshot(cache, cutoff, hasCutoff),
+		Snapshot: prune.SnapshotCache(cache, cutoff, hasCutoff),
 	}
 }

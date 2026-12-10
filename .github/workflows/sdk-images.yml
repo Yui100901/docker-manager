@@ -34,7 +34,8 @@ jobs:
           password="$(openssl rand -hex 24)"
           echo "::add-mask::$password"
           docker run --rm --entrypoint htpasswd httpd:2 -Bbn sdk "$password" > "$fixture/auth/htpasswd"
-          docker run -d --name sdk-private-registry -p 127.0.0.1:5000:5000 -v "$fixture/auth:/auth:ro" -e REGISTRY_AUTH=htpasswd -e REGISTRY_AUTH_HTPASSWD_REALM=sdk -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd registry:2
+          docker network create sdk-image-test
+          docker run -d --name sdk-private-registry --network sdk-image-test --network-alias sdk-registry -p 127.0.0.1:5000:5000 -v "$fixture/auth:/auth:ro" -e REGISTRY_AUTH=htpasswd -e REGISTRY_AUTH_HTPASSWD_REALM=sdk -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd registry:2
           curl --retry 15 --retry-delay 1 --retry-connrefused -fsS --user "sdk:$password" http://127.0.0.1:5000/v2/
           printf '%s' "$password" | docker login --username sdk --password-stdin 127.0.0.1:5000
           printf 'SDK archive fixture\n' > "$fixture/context/hello.txt"
@@ -47,12 +48,23 @@ jobs:
           else
             printf '{"features":{"containerd-snapshotter":false},"storage-driver":"vfs"}' > "$fixture/engine.json"
           fi
-          sudo dockerd --config-file "$fixture/engine.json" --host "unix://$socket" --data-root "$fixture/data" --exec-root "$fixture/exec" --pidfile "$fixture/engine.pid" --bridge=none --iptables=false --ip-masq=false --insecure-registry 127.0.0.1:5000 > "$fixture/engine.log" 2>&1 &
-          for _ in {1..40}; do if docker --host "unix://$socket" info >/dev/null 2>&1; then break; fi; sleep 1; done
-          docker --host "unix://$socket" info >/dev/null || { cat "$fixture/engine.log"; exit 1; }
+          docker run -d --privileged --name sdk-independent-engine --network sdk-image-test \
+            -v "$fixture:/fixture" -e DOCKER_TLS_CERTDIR= docker:29-dind \
+            dockerd --config-file /fixture/engine.json --host unix:///fixture/isolated.sock \
+            --bridge=none --iptables=false --ip-masq=false --insecure-registry sdk-registry:5000
+          for _ in {1..40}; do
+            if docker exec sdk-independent-engine test -S /fixture/isolated.sock; then
+              docker exec sdk-independent-engine chown "$(id -u):$(id -g)" /fixture/isolated.sock
+              if docker --host "unix://$socket" info >/dev/null 2>&1; then break; fi
+            fi
+            sleep 1
+          done
+          docker --host "unix://$socket" info >/dev/null || { docker logs sdk-independent-engine; exit 1; }
+          curl -fsS --max-time 10 --user "sdk:$password" http://127.0.0.1:5000/v2/
           {
             echo "DM_TEST_IMAGE_REGISTRY=http://127.0.0.1:5000"
             echo "DM_TEST_IMAGE_ENGINE=unix://$socket"
+            echo 'DM_TEST_IMAGE_PUSH_HOST=sdk-registry:5000'
             echo 'DM_TEST_IMAGE_USER=sdk'
             echo "DM_TEST_IMAGE_PASSWORD=$password"
           } >> "$GITHUB_ENV"

@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/Yui100901/MyGo v1.1.15
-	github.com/Yui100901/docker-manager/sdk v0.4.0
+	github.com/Yui100901/docker-manager/sdk v0.5.0
 	github.com/containerd/errdefs v1.0.0
 	github.com/distribution/reference v0.6.0
 	github.com/docker/go-connections v0.8.1

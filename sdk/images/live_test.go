@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -25,8 +26,11 @@ func TestRegistryArchiveIsolatedEngine(t *testing.T) {
 		t.Fatal("set DM_TEST_IMAGE_ENGINE to a disposable Docker daemon")
 	}
 	host := strings.TrimPrefix(strings.TrimPrefix(registryURL, "http://"), "https://")
+	if daemonRegistry := os.Getenv("DM_TEST_IMAGE_PUSH_HOST"); daemonRegistry != "" {
+		host = daemonRegistry
+	}
 	user, pass := os.Getenv("DM_TEST_IMAGE_USER"), os.Getenv("DM_TEST_IMAGE_PASSWORD")
-	reg := Registry{BaseURL: registryURL}
+	reg := Registry{BaseURL: registryURL, HTTP: &http.Client{Timeout: 15 * time.Second, Transport: registryFixtureTrace{t}}}
 	auth := ""
 	if user != "" {
 		reg.Authorization = "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
@@ -92,4 +96,15 @@ func TestRegistryArchiveIsolatedEngine(t *testing.T) {
 		t.Fatalf("push receipt differs from target registry: %v %v %v", pushed, id, m.Config.Digest)
 	}
 	t.Logf("platform=%s source=%s config=%s layers=%d bytes=%d history=%d pushed=%s", tree.Platform, export.ManifestDigest, export.ImageID, len(export.Layers), tree.Size, len(tree.History), id)
+}
+
+type registryFixtureTrace struct{ t *testing.T }
+
+func (tr registryFixtureTrace) RoundTrip(req *http.Request) (*http.Response, error) {
+	tr.t.Logf("registry request %s %s", req.Method, req.URL.Path)
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err == nil {
+		tr.t.Logf("registry response %d %s bytes=%d", resp.StatusCode, req.URL.Path, resp.ContentLength)
+	}
+	return resp, err
 }

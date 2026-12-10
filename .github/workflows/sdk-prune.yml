@@ -1,0 +1,24 @@
+name: Prune SDK and CLI
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  destructive-operation-boundaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: sdk/go.mod
+          cache-dependency-path: |
+            sdk/go.sum
+            go.sum
+      - name: Check partial, refused and uncertain outcomes
+        run: |
+          (cd sdk && go test -race -count=1 ./prune)
+          go test -race -count=1 ./internal/commands/diagnostics -run Prune
+      - name: Compare CLI with SDK and mutate only a disposable Docker daemon
+        run: bash scripts/test-prune-live.sh

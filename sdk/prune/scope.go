@@ -1,4 +1,4 @@
-package diagnostics
+package prune
 
 import (
 	"fmt"
@@ -14,18 +14,18 @@ const (
 	pruneKindBuildCache = "build-cache"
 )
 
-func buildPruneScope(opts PruneReportOptions) (PruneScope, error) {
+func NewScope(opts FilterOptions) (Scope, error) {
 	only, err := normalizePruneKinds(opts.Only)
 	if err != nil {
-		return PruneScope{}, err
+		return Scope{}, err
 	}
 	filters, err := normalizePruneFlagValues("--filter", opts.Filters)
 	if err != nil {
-		return PruneScope{}, err
+		return Scope{}, err
 	}
 	protectLabels, err := normalizePruneFlagValues("--protect-label", opts.ProtectLabels)
 	if err != nil {
-		return PruneScope{}, err
+		return Scope{}, err
 	}
 
 	var explicitUntil []string
@@ -33,31 +33,31 @@ func buildPruneScope(opts PruneReportOptions) (PruneScope, error) {
 	if opts.Until != "" {
 		value := strings.TrimSpace(opts.Until)
 		if value == "" {
-			return PruneScope{}, fmt.Errorf("--until 不能为空")
+			return Scope{}, fmt.Errorf("--until 不能为空")
 		}
 		if err := rejectEmptyPruneCommaPart("--until", value); err != nil {
-			return PruneScope{}, err
+			return Scope{}, err
 		}
 		until = value
 		explicitUntil = append(explicitUntil, value)
 	}
 	untilValues, err := normalizePruneFlagValues("--until", opts.UntilValues)
 	if err != nil {
-		return PruneScope{}, err
+		return Scope{}, err
 	}
 	if until == "" && len(untilValues) > 0 {
 		until = untilValues[0]
 	}
 	explicitUntil = append(explicitUntil, untilValues...)
 
-	scope := PruneScope{
+	scope := Scope{
 		Only:          only,
 		Filters:       filters,
 		Until:         until,
 		ProtectLabels: protectLabels,
 	}
 	if err := validatePruneScope(scope); err != nil {
-		return PruneScope{}, err
+		return Scope{}, err
 	}
 	untilCandidates := append([]string(nil), explicitUntil...)
 	for _, filter := range scope.Filters {
@@ -68,7 +68,7 @@ func buildPruneScope(opts PruneReportOptions) (PruneScope, error) {
 	}
 	cutoff, hasCutoff, err := resolvePruneUntilValues(untilCandidates, time.Now())
 	if err != nil {
-		return PruneScope{}, err
+		return Scope{}, err
 	}
 	scope.untilCutoff = cutoff
 	scope.hasUntilCutoff = hasCutoff
@@ -113,7 +113,7 @@ func normalizePruneKinds(values []string) ([]string, error) {
 	return kinds, nil
 }
 
-func validatePruneScope(scope PruneScope) error {
+func validatePruneScope(scope Scope) error {
 	if scope.Until != "" {
 		if _, err := parsePruneUntil(scope.Until); err != nil {
 			return err
@@ -142,7 +142,7 @@ func validatePruneScope(scope PruneScope) error {
 	return nil
 }
 
-func (s PruneScope) includes(kind string) bool {
+func (s Scope) Includes(kind string) bool {
 	if len(s.Only) == 0 {
 		return true
 	}
@@ -154,14 +154,14 @@ func (s PruneScope) includes(kind string) bool {
 	return false
 }
 
-func (s PruneScope) includesBuildCache() bool {
-	if !s.includes(pruneKindBuildCache) {
+func (s Scope) IncludesBuildCache() bool {
+	if !s.Includes(pruneKindBuildCache) {
 		return false
 	}
 	return len(s.labelFilters()) == 0
 }
 
-func (s PruneScope) allFilterItems() []pruneFilter {
+func (s Scope) allFilterItems() []pruneFilter {
 	var result []pruneFilter
 	for _, filter := range s.Filters {
 		key, value, err := parsePruneFilter(filter)
@@ -178,7 +178,7 @@ func (s PruneScope) allFilterItems() []pruneFilter {
 	return result
 }
 
-func (s PruneScope) labelFilters() []pruneFilter {
+func (s Scope) labelFilters() []pruneFilter {
 	var result []pruneFilter
 	for _, item := range s.allFilterItems() {
 		if item.Key == "label" || item.Key == "label!" {
@@ -188,7 +188,7 @@ func (s PruneScope) labelFilters() []pruneFilter {
 	return result
 }
 
-func (s PruneScope) matchesLabels(labels map[string]string) bool {
+func (s Scope) matchesLabels(labels map[string]string) bool {
 	for _, item := range s.labelFilters() {
 		matches := labelSetMatches(labels, item.Value)
 		switch item.Key {
@@ -205,7 +205,7 @@ func (s PruneScope) matchesLabels(labels map[string]string) bool {
 	return true
 }
 
-func (s PruneScope) matchesCreatedUnix(created int64) bool {
+func (s Scope) matchesCreatedUnix(created int64) bool {
 	until, ok := s.untilTime()
 	if !ok {
 		return true
@@ -216,7 +216,7 @@ func (s PruneScope) matchesCreatedUnix(created int64) bool {
 	return time.Unix(created, 0).Before(until)
 }
 
-func (s PruneScope) matchesCreatedString(created string) bool {
+func (s Scope) matchesCreatedString(created string) bool {
 	until, ok := s.untilTime()
 	if !ok {
 		return true
@@ -232,7 +232,7 @@ func (s PruneScope) matchesCreatedString(created string) bool {
 	return err == nil && t.Before(until)
 }
 
-func (s PruneScope) untilTime() (time.Time, bool) {
+func (s Scope) untilTime() (time.Time, bool) {
 	if s.hasUntilCutoff {
 		return s.untilCutoff, true
 	}
@@ -373,7 +373,7 @@ func resolvePruneUntilValues(values []string, now time.Time) (time.Time, bool, e
 	return cutoff, true, nil
 }
 
-func resolvePruneScopeUntil(scope PruneScope, now time.Time) (PruneScope, error) {
+func resolvePruneScopeUntil(scope Scope, now time.Time) (Scope, error) {
 	if scope.hasUntilCutoff {
 		return scope, nil
 	}
@@ -384,7 +384,7 @@ func resolvePruneScopeUntil(scope PruneScope, now time.Time) (PruneScope, error)
 	for _, filter := range scope.Filters {
 		key, value, err := parsePruneFilter(filter)
 		if err != nil {
-			return PruneScope{}, err
+			return Scope{}, err
 		}
 		if key == "until" {
 			values = append(values, value)
@@ -392,7 +392,7 @@ func resolvePruneScopeUntil(scope PruneScope, now time.Time) (PruneScope, error)
 	}
 	cutoff, hasCutoff, err := resolvePruneUntilValues(values, now)
 	if err != nil {
-		return PruneScope{}, err
+		return Scope{}, err
 	}
 	scope.untilCutoff = cutoff
 	scope.hasUntilCutoff = hasCutoff

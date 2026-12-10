@@ -15,6 +15,8 @@ records, a context, and the redaction policy for the result.
 
 - `rerun` previews container replacements, preserves the running or stopped state and records each step. Use the receipt and the same daemon to reconcile an interrupted request or roll back a replacement.
 
+- `prune` previews resource identities, references and protection decisions before deletion. Use `PreviewScope`, narrow the returned plan with `Select`, then use `Apply` on the original Engine after confirmation. The receipt distinguishes deleted, refused, failed and unknown outcomes.
+
 The [standalone example](../examples/sdk-consumer) reads a pair of inspect
 records, exports a redacted configuration, and compares the two records. In
 that example directory run `GOWORK=off go run .` to use the bundled fixture,

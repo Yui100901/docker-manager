@@ -1,4 +1,4 @@
-package diagnostics
+package prune
 
 import (
 	"context"
@@ -15,8 +15,8 @@ import (
 
 const pruneRemovalVerificationTimeout = 3 * time.Second
 
-func applyPruneReport(ctx context.Context, svc pruneDockerService, report PruneReport) (PruneApplyResult, error) {
-	var result PruneApplyResult
+func applyPlan(ctx context.Context, svc Client, report Plan, opts ApplyOptions) (Result, error) {
+	var result Result
 	seenContainers := make(map[string]struct{})
 	seenImages := make(map[string]struct{})
 	seenVolumes := make(map[string]struct{})
@@ -30,6 +30,9 @@ func applyPruneReport(ctx context.Context, svc pruneDockerService, report PruneR
 		}
 		if strings.TrimSpace(candidate.ID) == "" {
 			recordPruneApplyFailure(&result, pruneKindContainer, candidate.ID, errors.New("snapshot candidate has an empty ID"))
+			continue
+		}
+		if refused(ctx, opts, &result, pruneKindContainer, candidate.ID) {
 			continue
 		}
 		if err := svc.RemoveContainer(ctx, candidate.ID); err != nil {
@@ -65,16 +68,19 @@ func applyPruneReport(ctx context.Context, svc pruneDockerService, report PruneR
 			recordPruneApplyFailure(&result, pruneKindImage, candidate.ID, fmt.Errorf("inspect before delete: %w", err))
 			continue
 		}
-		if !samePruneImageID(current.ID, candidate.ID) {
-			recordPruneApplyFailure(&result, pruneKindImage, candidate.ID, fmt.Errorf("image identity changed: inspect returned %q", current.ID))
+		if !SameImageID(current.ID, candidate.ID) {
+			recordPruneRefusal(&result, pruneKindImage, candidate.ID, fmt.Errorf("image identity changed: inspect returned %q", current.ID))
 			continue
 		}
 		if !isDanglingRepoTags(current.RepoTags) {
-			recordPruneApplyFailure(&result, pruneKindImage, candidate.ID, errors.New("image is no longer dangling"))
+			recordPruneRefusal(&result, pruneKindImage, candidate.ID, errors.New("image is no longer dangling"))
 			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return finalizePruneApplyResult(result), err
+		}
+		if refused(ctx, opts, &result, pruneKindImage, candidate.ID) {
+			continue
 		}
 		if err := svc.RemoveImage(ctx, candidate.ID); err != nil {
 			reconcilePruneRemovalError(ctx, &result, pruneKindImage, candidate.ID, candidate.Size, err, func(checkCtx context.Context) error {
@@ -90,7 +96,7 @@ func applyPruneReport(ctx context.Context, svc pruneDockerService, report PruneR
 		addPositiveSize(&result.EstimatedBytesReclaimed, candidate.Size)
 	}
 
-	var volumeRefs map[string][]VolumeContainerRef
+	var volumeRefs map[string][]string
 	var volumePreflightErr error
 	if len(report.UnusedVolumes) > 0 {
 		if err := ctx.Err(); err != nil {
@@ -98,7 +104,7 @@ func applyPruneReport(ctx context.Context, svc pruneDockerService, report PruneR
 		}
 		var warnings []string
 		var err error
-		volumeRefs, warnings, err = inspectPruneVolumeRefs(ctx, svc)
+		volumeRefs, warnings, err = references(ctx, svc, opts.VolumeReferences)
 		if err != nil {
 			if cancelErr := pruneCancellationError(ctx, err); cancelErr != nil {
 				return finalizePruneApplyResult(result), cancelErr
@@ -125,11 +131,11 @@ func applyPruneReport(ctx context.Context, svc pruneDockerService, report PruneR
 			continue
 		}
 		if refs := volumeRefs[candidate.Name]; len(refs) > 0 {
-			recordPruneApplyFailure(&result, pruneKindVolume, candidate.Name, fmt.Errorf("volume is now referenced by %d container(s)", len(refs)))
+			recordPruneRefusal(&result, pruneKindVolume, candidate.Name, fmt.Errorf("volume is now referenced by %d container(s)", len(refs)))
 			continue
 		}
-		if candidate.snapshot == nil {
-			recordPruneApplyFailure(&result, pruneKindVolume, candidate.Name, errors.New("snapshot identity is missing"))
+		if candidate.Snapshot == nil {
+			recordPruneRefusal(&result, pruneKindVolume, candidate.Name, errors.New("snapshot identity is missing"))
 			continue
 		}
 		current, err := svc.InspectVolume(ctx, candidate.Name)
@@ -140,12 +146,15 @@ func applyPruneReport(ctx context.Context, svc pruneDockerService, report PruneR
 			recordPruneApplyFailure(&result, pruneKindVolume, candidate.Name, fmt.Errorf("inspect before delete: %w", err))
 			continue
 		}
-		if !candidate.snapshot.matches(current) {
-			recordPruneApplyFailure(&result, pruneKindVolume, candidate.Name, errors.New("volume identity changed after the report snapshot"))
+		if !candidate.Snapshot.matches(current) {
+			recordPruneRefusal(&result, pruneKindVolume, candidate.Name, errors.New("volume identity changed after the report snapshot"))
 			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return finalizePruneApplyResult(result), err
+		}
+		if refused(ctx, opts, &result, pruneKindVolume, candidate.Name) {
+			continue
 		}
 		if err := svc.RemoveVolume(ctx, candidate.Name); err != nil {
 			reconcilePruneRemovalError(ctx, &result, pruneKindVolume, candidate.Name, candidate.Size, err, func(checkCtx context.Context) error {
@@ -161,9 +170,9 @@ func applyPruneReport(ctx context.Context, svc pruneDockerService, report PruneR
 		addPositiveSize(&result.EstimatedBytesReclaimed, candidate.Size)
 	}
 
-	buildCacheCandidates := make(map[string]PruneBuildCacheRef)
+	buildCacheCandidates := make(map[string]BuildCache)
 	for _, candidate := range report.BuildCaches {
-		if candidate.snapshot == nil || candidate.snapshot.ID != candidate.ID {
+		if candidate.Snapshot == nil || candidate.Snapshot.ID != candidate.ID {
 			continue
 		}
 		if _, exists := buildCacheCandidates[candidate.ID]; !exists {
@@ -183,8 +192,8 @@ func applyPruneReport(ctx context.Context, svc pruneDockerService, report PruneR
 			recordPruneApplyFailure(&result, pruneKindBuildCache, candidate.ID, errors.New("snapshot candidate has an empty ID"))
 			continue
 		}
-		if candidate.snapshot == nil || candidate.snapshot.ID != candidate.ID {
-			recordPruneApplyFailure(&result, pruneKindBuildCache, candidate.ID, errors.New("trusted snapshot identity is missing or does not match the candidate"))
+		if candidate.Snapshot == nil || candidate.Snapshot.ID != candidate.ID {
+			recordPruneRefusal(&result, pruneKindBuildCache, candidate.ID, errors.New("trusted snapshot identity is missing or does not match the candidate"))
 			continue
 		}
 		if err := recheckPruneBuildCacheCandidate(ctx, svc, candidate); err != nil {
@@ -194,7 +203,10 @@ func applyPruneReport(ctx context.Context, svc pruneDockerService, report PruneR
 			recordPruneApplyFailure(&result, pruneKindBuildCache, candidate.ID, fmt.Errorf("pre-delete eligibility check failed: %w", err))
 			continue
 		}
-		cacheReport, err := svc.RemoveBuildCache(ctx, candidate.ID, candidate.snapshot.UntilCutoff, candidate.snapshot.HasUntilCutoff)
+		if refused(ctx, opts, &result, pruneKindBuildCache, candidate.ID) {
+			continue
+		}
+		cacheReport, err := svc.RemoveBuildCache(ctx, candidate.ID, candidate.Snapshot.UntilCutoff, candidate.Snapshot.HasUntilCutoff)
 		if err != nil {
 			if cacheReport != nil {
 				recordBuildCachePruneReport(&result, candidate.ID, cacheReport, buildCacheCandidates, confirmedBuildCaches)
@@ -225,15 +237,19 @@ func applyPruneReport(ctx context.Context, svc pruneDockerService, report PruneR
 	return result, nil
 }
 
-func recordPruneApplyFailure(result *PruneApplyResult, kind, id string, err error) {
-	result.Failures = append(result.Failures, PruneApplyFailure{Kind: kind, ID: id, Error: err.Error()})
+func recordPruneRefusal(result *Result, kind, id string, reason error) {
+	result.Failures = append(result.Failures, Failure{Kind: kind, ID: id, Error: reason.Error(), Refused: true})
 }
 
-func recordPruneApplyUnknown(result *PruneApplyResult, kind, id string, err error) {
-	result.UnknownOutcomes = append(result.UnknownOutcomes, PruneApplyUnknownOutcome{Kind: kind, ID: id, Reason: err.Error()})
+func recordPruneApplyFailure(result *Result, kind, id string, err error) {
+	result.Failures = append(result.Failures, Failure{Kind: kind, ID: id, Error: err.Error(), Refused: errors.Is(err, ErrRefused)})
 }
 
-func finalizePruneApplyResult(result PruneApplyResult) PruneApplyResult {
+func recordPruneApplyUnknown(result *Result, kind, id string, err error) {
+	result.UnknownOutcomes = append(result.UnknownOutcomes, UnknownOutcome{Kind: kind, ID: id, Reason: err.Error()})
+}
+
+func finalizePruneApplyResult(result Result) Result {
 	result.ContainersDeleted = sortedUniquePruneIDs(result.ContainersDeleted)
 	result.ImagesDeleted = sortedUniquePruneIDs(result.ImagesDeleted)
 	result.VolumesDeleted = sortedUniquePruneIDs(result.VolumesDeleted)
@@ -251,7 +267,7 @@ func pruneCancellationError(ctx context.Context, err error) error {
 	return nil
 }
 
-func samePruneImageID(left, right string) bool {
+func SameImageID(left, right string) bool {
 	left = normalizedPruneImageID(left)
 	right = normalizedPruneImageID(right)
 	return left != "" && left == right
@@ -285,13 +301,17 @@ func sortedUniquePruneIDs(ids []string) []string {
 
 func reconcilePruneRemovalError(
 	ctx context.Context,
-	result *PruneApplyResult,
+	result *Result,
 	kind string,
 	id string,
 	size int64,
 	operationErr error,
 	inspect func(context.Context) error,
 ) {
+	if errors.Is(operationErr, ErrRefused) || cerrdefs.IsConflict(operationErr) || cerrdefs.IsPermissionDenied(operationErr) {
+		result.Failures = append(result.Failures, Failure{Kind: kind, ID: id, Error: operationErr.Error(), Refused: true})
+		return
+	}
 	removed, known, verificationErr := verifyPruneRemoval(ctx, inspect)
 	if !known {
 		recordPruneApplyUnknown(result, kind, id, fmt.Errorf("destructive request ended with %v; removal verification failed: %w", operationErr, verificationErr))
@@ -319,7 +339,7 @@ func verifyPruneRemoval(ctx context.Context, inspect func(context.Context) error
 	}
 }
 
-func recordConfirmedPruneRemoval(result *PruneApplyResult, kind, id string, size int64) {
+func recordConfirmedPruneRemoval(result *Result, kind, id string, size int64) {
 	switch kind {
 	case pruneKindContainer:
 		result.ContainersDeleted = append(result.ContainersDeleted, id)
@@ -334,10 +354,10 @@ func recordConfirmedPruneRemoval(result *PruneApplyResult, kind, id string, size
 }
 
 func recordBuildCachePruneReport(
-	result *PruneApplyResult,
+	result *Result,
 	requestedID string,
 	cacheReport *build.CachePruneReport,
-	candidates map[string]PruneBuildCacheRef,
+	candidates map[string]BuildCache,
 	confirmed map[string]bool,
 ) {
 	result.SpaceReclaimed += cacheReport.SpaceReclaimed
@@ -367,7 +387,7 @@ func recordBuildCachePruneReport(
 	}
 }
 
-func recheckPruneBuildCacheCandidate(ctx context.Context, svc pruneDockerService, candidate PruneBuildCacheRef) error {
+func recheckPruneBuildCacheCandidate(ctx context.Context, svc Client, candidate BuildCache) error {
 	usage, err := svc.DiskUsage(ctx, mobyclient.DiskUsageOptions{BuildCache: true})
 	if err != nil {
 		return err
@@ -385,14 +405,14 @@ func recheckPruneBuildCacheCandidate(ctx context.Context, svc pruneDockerService
 	if current == nil {
 		return fmt.Errorf("cache record no longer exists")
 	}
-	return candidate.snapshot.validateCurrent(current)
+	return candidate.Snapshot.validateCurrent(current)
 }
 
 func reconcileBuildCacheRemovalError(
 	ctx context.Context,
-	svc pruneDockerService,
-	result *PruneApplyResult,
-	candidate PruneBuildCacheRef,
+	svc Client,
+	result *Result,
+	candidate BuildCache,
 	operationErr error,
 	confirmed map[string]bool,
 ) {
@@ -411,9 +431,9 @@ func reconcileBuildCacheRemovalError(
 
 func reconcileUnconfirmedBuildCacheRemoval(
 	ctx context.Context,
-	svc pruneDockerService,
-	result *PruneApplyResult,
-	candidate PruneBuildCacheRef,
+	svc Client,
+	result *Result,
+	candidate BuildCache,
 	confirmed map[string]bool,
 ) {
 	removed, known, verificationErr := verifyPruneBuildCacheRemoval(ctx, svc, candidate.ID)
@@ -429,7 +449,7 @@ func reconcileUnconfirmedBuildCacheRemoval(
 	recordPruneApplyFailure(result, pruneKindBuildCache, candidate.ID, errors.New("docker did not confirm deletion of the cache record, and it still exists"))
 }
 
-func verifyPruneBuildCacheRemoval(ctx context.Context, svc pruneDockerService, id string) (removed bool, known bool, err error) {
+func verifyPruneBuildCacheRemoval(ctx context.Context, svc Client, id string) (removed bool, known bool, err error) {
 	checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pruneRemovalVerificationTimeout)
 	defer cancel()
 
