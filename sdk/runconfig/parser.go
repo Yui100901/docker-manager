@@ -2,12 +2,14 @@ package runconfig
 
 import (
 	"fmt"
-	"log"
+	"maps"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/Yui100901/docker-manager/sdk/sensitive"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 )
@@ -53,20 +55,40 @@ type UlimitSpec struct {
 }
 
 type ParsedResult struct {
-	Name    string
-	Command []string
-	Compose ComposeService
+	// ImageArgIndex locates the image in Command, a docker run argument vector including the executable.
+	ImageArgIndex int
+	ContainerID   string
+	Networks      []string
+	NamedVolumes  []string
+	Warnings      []string
+	Name          string
+	Command       []string
+	Compose       ComposeService
 }
 
 // -------------------- Parser --------------------
 
 type Parser struct {
-	ci      container.InspectResponse
-	options ReverseOptions
+	profile  sensitive.Profile
+	ci       container.InspectResponse
+	options  Options
+	warnings []string
 }
 
-func NewParser(ci container.InspectResponse, opts ReverseOptions) *Parser {
-	return &Parser{ci: ci, options: opts}
+// NewParser supports low-level formatting of partial inspections. Use Normalize
+// to require a complete inspection and receive validation errors.
+func NewParser(ci container.InspectResponse, opts Options) *Parser {
+	if ci.Config == nil {
+		ci.Config = &container.Config{}
+	}
+	if ci.HostConfig == nil {
+		ci.HostConfig = &container.HostConfig{}
+	}
+	profile, err := sensitive.NormalizeProfile(opts.RedactProfile, false)
+	if err != nil {
+		profile = sensitive.ProfileStrict
+	}
+	return &Parser{ci: ci, options: opts, profile: profile}
 }
 
 func (p *Parser) ToSpec() *ContainerSpec {
@@ -83,7 +105,7 @@ func (p *Parser) ToSpec() *ContainerSpec {
 		Devices:         p.parseDevices(),
 		Ulimits:         p.parseUlimits(),
 		LogDriver:       p.ci.HostConfig.LogConfig.Type,
-		LogOptions:      copyStringMap(p.ci.HostConfig.LogConfig.Config),
+		LogOptions:      sensitive.RedactStringMap(p.ci.HostConfig.LogConfig.Config, p.profile),
 		Privileged:      p.ci.HostConfig.Privileged,
 		PublishAllPorts: p.ci.HostConfig.PublishAllPorts,
 		AutoRemove:      p.ci.HostConfig.AutoRemove,
@@ -92,8 +114,8 @@ func (p *Parser) ToSpec() *ContainerSpec {
 		Envs:            p.parseEnvs(),
 		Mounts:          p.parseMounts(),
 		PortBindings:    p.parsePortBindings(),
-		Cmd:             p.ci.Config.Cmd,
-		Entrypoint:      p.ci.Config.Entrypoint,
+		Cmd:             redactArguments(p.ci.Config.Cmd, p.profile),
+		Entrypoint:      redactArguments(p.ci.Config.Entrypoint, p.profile),
 		WorkingDir:      p.ci.Config.WorkingDir,
 		NetworkMode:     string(p.ci.HostConfig.NetworkMode),
 	}
@@ -117,10 +139,9 @@ var defaultEnvKeys = map[string]bool{
 
 func (p *Parser) parseEnvs() []string {
 	envs := p.ci.Config.Env
-	profile, _ := normalizeRedactProfile(p.options.RedactProfile, p.options.RedactSecrets)
-	redact := profile != "none"
+	redact := p.profile != sensitive.ProfileNone
 	if !p.options.FilterDefaultEnvs && !redact {
-		return envs
+		return copyStringSlice(envs)
 	}
 	var result []string
 	for _, e := range envs {
@@ -132,7 +153,7 @@ func (p *Parser) parseEnvs() []string {
 			}
 		}
 		if redact {
-			e = redactEnvValueWithProfile(e, profile)
+			e = sensitive.RedactEnvValue(e, p.profile)
 		}
 		result = append(result, e)
 	}
@@ -141,11 +162,10 @@ func (p *Parser) parseEnvs() []string {
 
 func (p *Parser) parseLabels() map[string]string {
 	labels := copyStringMap(p.ci.Config.Labels)
-	profile, _ := normalizeRedactProfile(p.options.RedactProfile, p.options.RedactSecrets)
-	if profile == "none" {
+	if p.profile == sensitive.ProfileNone {
 		return labels
 	}
-	return redactStringMapWithProfile(labels, profile)
+	return sensitive.RedactStringMap(labels, p.profile)
 }
 
 func (p *Parser) parseMounts() []string {
@@ -182,7 +202,10 @@ func normalizeIP(ip string) string {
 // 解析端口绑定为结构体
 func (p *Parser) parsePortBindings() []PortBindingSpec {
 	var result []PortBindingSpec
-	for port, bindings := range p.ci.HostConfig.PortBindings {
+	ports := slices.Collect(maps.Keys(p.ci.HostConfig.PortBindings))
+	sort.Slice(ports, func(i, j int) bool { return ports[i].String() < ports[j].String() })
+	for _, port := range ports {
+		bindings := p.ci.HostConfig.PortBindings[port]
 		for _, b := range bindings {
 			result = append(result, p.resolvePublishedPort(port, b)...)
 		}
@@ -194,13 +217,13 @@ func (p *Parser) resolvePublishedPort(port network.Port, configured network.Port
 	proto := port.Proto()
 	contPort, err := strconv.Atoi(port.Port())
 	if err != nil {
-		log.Printf("警告: 解析容器端口失败 %s: %v", port.Port(), err)
+		p.warnings = append(p.warnings, fmt.Sprintf("警告: 解析容器端口失败 %s: %v", port.Port(), err))
 		return nil
 	}
 	if strings.TrimSpace(configured.HostPort) != "" {
 		hp, err := strconv.Atoi(configured.HostPort)
 		if err != nil {
-			log.Printf("警告: 解析主机端口失败 %s: %v", configured.HostPort, err)
+			p.warnings = append(p.warnings, fmt.Sprintf("警告: 解析主机端口失败 %s: %v", configured.HostPort, err))
 			return nil
 		}
 		return []PortBindingSpec{{
@@ -220,7 +243,7 @@ func (p *Parser) resolvePublishedPort(port network.Port, configured network.Port
 		}
 		hp, err := strconv.Atoi(runtimeBinding.HostPort)
 		if err != nil {
-			log.Printf("警告: 解析运行态主机端口失败 %s: %v", runtimeBinding.HostPort, err)
+			p.warnings = append(p.warnings, fmt.Sprintf("警告: 解析运行态主机端口失败 %s: %v", runtimeBinding.HostPort, err))
 			continue
 		}
 		hostIP := addrString(runtimeBinding.HostIP)
@@ -302,9 +325,7 @@ func (p *Parser) parseUlimits() map[string]UlimitSpec {
 
 type CommandFormatter struct{}
 
-const CommandSplitMarker = "--__SPLIT__"
-
-func (f CommandFormatter) Format(spec *ContainerSpec, opts ReverseOptions) []string {
+func (f CommandFormatter) Format(spec *ContainerSpec, opts Options) ([]string, int) {
 	cmd := []string{"docker", "run", "-d"}
 	add := func(args ...string) { cmd = append(cmd, args...) }
 
@@ -389,8 +410,7 @@ func (f CommandFormatter) Format(spec *ContainerSpec, opts ReverseOptions) []str
 		}
 	}
 
-	// 插入分隔符
-	cmd = append(cmd, CommandSplitMarker)
+	imageArgIndex := len(cmd)
 
 	// 镜像 + 命令部分
 	finalCmd := spec.Cmd
@@ -400,7 +420,7 @@ func (f CommandFormatter) Format(spec *ContainerSpec, opts ReverseOptions) []str
 	cmd = append(cmd, spec.Image)
 	cmd = append(cmd, finalCmd...)
 
-	return cmd
+	return cmd, imageArgIndex
 }
 
 // 合并连续端口范围
@@ -417,7 +437,8 @@ func mergePortRanges(bindings []PortBindingSpec) []string {
 	}
 
 	var result []string
-	for _, list := range groups {
+	for _, key := range slices.Sorted(maps.Keys(groups)) {
+		list := groups[key]
 		// 按 HostPort 和 ContPort 排序
 		sort.Slice(list, func(i, j int) bool {
 			if list[i].HostPort == list[j].HostPort {
@@ -510,14 +531,21 @@ func (f ComposeFormatter) Format(spec *ContainerSpec) ComposeService {
 // -------------------- Parser 统一输出 --------------------
 
 func (p *Parser) ToResult() ParsedResult {
+	p.warnings = nil
 	spec := p.ToSpec()
 	cmdFormatter := CommandFormatter{}
 	composeFormatter := ComposeFormatter{}
+	command, imageArgIndex := cmdFormatter.Format(spec, p.options)
 
 	return ParsedResult{
-		Name:    trimContainerName(p.ci.Name),
-		Command: cmdFormatter.Format(spec, p.options),
-		Compose: composeFormatter.Format(spec),
+		ContainerID:   p.ci.ID,
+		Networks:      networkNames(p.ci),
+		NamedVolumes:  namedVolumeNames(p.ci),
+		Warnings:      p.warnings,
+		Name:          trimContainerName(p.ci.Name),
+		Command:       command,
+		ImageArgIndex: imageArgIndex,
+		Compose:       composeFormatter.Format(spec),
 	}
 }
 

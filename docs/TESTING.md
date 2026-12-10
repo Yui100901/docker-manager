@@ -47,10 +47,11 @@ go run ./scripts/coverage-check \
   -package internal/appconfig=85 \
   -package internal/dockerconfig=90 \
   -package internal/registryauth=85 \
-  -package internal/runconfig=90 \
   -package internal/targets=95 \
   -package internal/docker=65 \
   -package internal/completion=85
+(cd sdk && GOWORK=off go test -race -count=1 -covermode=atomic -coverprofile="$coverage_profile" ./...)
+go run ./scripts/coverage-check -profile "$coverage_profile" -package sdk/runconfig=90
 rm -f -- "$coverage_profile"
 ```
 

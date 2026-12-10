@@ -3,9 +3,10 @@ package backup
 import (
 	"context"
 	"docker-manager/internal/docker"
-	"docker-manager/internal/runconfig"
+	"docker-manager/internal/sensitive"
 	"encoding/json"
 	"fmt"
+	"github.com/Yui100901/docker-manager/sdk/runconfig"
 	"github.com/moby/moby/api/types/container"
 	"os"
 	"path/filepath"
@@ -21,11 +22,14 @@ func writeComposeFile(path string, inspect container.InspectResponse) error {
 	if err != nil {
 		return err
 	}
-	parser := runconfig.NewParser(converted, runconfig.ReverseOptions{
+	parsed, err := runconfig.Normalize(context.Background(), converted, runconfig.Options{
 		PreserveVolumes: true,
-		ReverseType:     runconfig.ReverseCompose,
+		RedactProfile:   string(sensitive.DefaultProfile()),
 	})
-	result := newBackupComposeResult([]runconfig.ParsedResult{parser.ToResult()})
+	if err != nil {
+		return err
+	}
+	result := newBackupComposeResult([]runconfig.ParsedResult{parsed})
 	return writePrivateBackupFile(path, []byte(result.DockerComposeFileString()), 0600)
 }
 

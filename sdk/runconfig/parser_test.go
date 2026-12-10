@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"docker-manager/internal/sensitive"
+	"github.com/Yui100901/docker-manager/sdk/sensitive"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
@@ -64,7 +64,7 @@ func TestParserBuildsCompleteSpec(t *testing.T) {
 		},
 	}
 
-	spec := NewParser(inspect, ReverseOptions{
+	spec := NewParser(inspect, Options{
 		PreserveVolumes:   true,
 		FilterDefaultEnvs: true,
 		RedactProfile:     "basic",
@@ -122,7 +122,7 @@ func TestParserUsesRuntimePortsAndSkipsInvalidBindings(t *testing.T) {
 		}},
 	}
 
-	result := NewParser(inspect, ReverseOptions{}).ToResult()
+	result := NewParser(inspect, Options{}).ToResult()
 	if len(result.Compose.Ports) != 1 || result.Compose.Ports[0] != "127.0.0.1:32768:80/tcp" {
 		t.Fatalf("Compose.Ports = %#v", result.Compose.Ports)
 	}
@@ -131,7 +131,7 @@ func TestParserUsesRuntimePortsAndSkipsInvalidBindings(t *testing.T) {
 	}
 
 	inspect.NetworkSettings = nil
-	if got := NewParser(inspect, ReverseOptions{}).ToSpec().PortBindings; len(got) != 0 {
+	if got := NewParser(inspect, Options{}).ToSpec().PortBindings; len(got) != 0 {
 		t.Fatalf("PortBindings without runtime state = %#v", got)
 	}
 }
@@ -168,7 +168,8 @@ func TestCommandFormatterCoversOptionsAndStableMaps(t *testing.T) {
 		NetworkMode: "host",
 	}
 
-	got := strings.Join(CommandFormatter{}.Format(spec, ReverseOptions{MergePorts: true}), " ")
+	args, _ := (CommandFormatter{}).Format(spec, Options{MergePorts: true})
+	got := strings.Join(args, " ")
 	for _, want := range []string{
 		"--privileged", " -P ", "--rm", "--restart unless-stopped", "-u 1000",
 		"--entrypoint /bin/sh", "-w /work", "--network host",
@@ -178,21 +179,22 @@ func TestCommandFormatterCoversOptionsAndStableMaps(t *testing.T) {
 		"--ulimit nofile=1024:2048 --ulimit nproc=256:512",
 		"--log-driver json-file --log-opt max-file=3 --log-opt max-size=10m",
 		"-e MODE=prod", "-v data:/data", "-p 127.0.0.1:8080-8081:80-81/tcp",
-		CommandSplitMarker + " busybox:latest -c serve",
+		"busybox:latest -c serve",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("command = %q, want fragment %q", got, want)
 		}
 	}
 
-	plain := strings.Join(CommandFormatter{}.Format(&ContainerSpec{
+	plainArgs, _ := (CommandFormatter{}).Format(&ContainerSpec{
 		Image:         "busybox",
 		ContainerName: "plain",
 		PortBindings: []PortBindingSpec{
 			{HostPort: 8080, ContPort: 80, Proto: "tcp"},
 			{HostIP: "::1", HostPort: 8443, ContPort: 443, Proto: "tcp"},
 		},
-	}, ReverseOptions{}), " ")
+	}, Options{})
+	plain := strings.Join(plainArgs, " ")
 	if !strings.Contains(plain, "-p 8080:80/tcp") || !strings.Contains(plain, "-p ::1:8443:443/tcp") {
 		t.Fatalf("unmerged command = %q", plain)
 	}
@@ -235,9 +237,6 @@ func TestMergePortRangesAndComposeFormatting(t *testing.T) {
 }
 
 func TestParserProfilePrecedenceAndHelpers(t *testing.T) {
-	previous := sensitive.DefaultProfile()
-	sensitive.SetDefaultProfile(sensitive.ProfileStrict)
-	t.Cleanup(func() { sensitive.SetDefaultProfile(previous) })
 
 	inspect := container.InspectResponse{
 		Name:       "/demo",
@@ -248,15 +247,15 @@ func TestParserProfilePrecedenceAndHelpers(t *testing.T) {
 			Labels: map[string]string{"session_id": "secret", "owner": "team-a"},
 		},
 	}
-	inherited := NewParser(inspect, ReverseOptions{}).ToResult()
+	inherited := NewParser(inspect, Options{RedactProfile: "strict"}).ToResult()
 	if inherited.Name != "demo" || inherited.Compose.Environment[0] != "PUBLIC_KEY=<redacted>" || inherited.Compose.Labels["session_id"] != "<redacted>" {
 		t.Fatalf("inherited strict result = %#v", inherited)
 	}
-	explicitNone := NewParser(inspect, ReverseOptions{RedactProfile: "none"}).ToSpec()
+	explicitNone := NewParser(inspect, Options{RedactProfile: "none"}).ToSpec()
 	if explicitNone.Envs[0] != "PUBLIC_KEY=secret" || explicitNone.Labels["session_id"] != "secret" {
 		t.Fatalf("explicit none spec = %#v", explicitNone)
 	}
-	if _, err := normalizeRedactProfile("invalid", false); err == nil {
+	if _, err := sensitive.NormalizeProfile("invalid", false); err == nil {
 		t.Fatal("normalizeRedactProfile(invalid) error = nil")
 	}
 

@@ -3,6 +3,11 @@ package diagnostics
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"os"
+	"reflect"
+
+	"docker-manager/internal/docker"
 	"sort"
 	"strings"
 	"sync"
@@ -28,7 +33,7 @@ func TestBuildInspectDiffReportComparesKeyFieldsAndShowsSecretsByDefault(t *test
 	left := inspectDiffFixture("nginx:1.25", []string{"MODE=prod", "PASSWORD=left"}, []string{"NET_ADMIN"})
 	right := inspectDiffFixture("nginx:1.26", []string{"MODE=debug", "PASSWORD=right"}, []string{"SYS_TIME"})
 
-	report := buildInspectDiffReport("left", "right", left, right, InspectDiffOptions{})
+	report := inspectDiffFixtureReport(t, left, right, InspectDiffOptions{})
 	if !hasInspectDiffChange(report, "config.image", `"nginx:1.25"`, `"nginx:1.26"`) {
 		t.Fatalf("Changed = %#v, want config.image change", report.Changed)
 	}
@@ -48,7 +53,7 @@ func TestBuildInspectDiffReportCanRedactSecrets(t *testing.T) {
 	left := inspectDiffFixture("nginx:1.25", []string{"MODE=left", "PASSWORD=alpha-secret"}, nil)
 	right := inspectDiffFixture("nginx:1.25", []string{"MODE=right", "PASSWORD=beta-secret"}, nil)
 
-	report := buildInspectDiffReport("left", "right", left, right, InspectDiffOptions{RedactSecrets: true})
+	report := inspectDiffFixtureReport(t, left, right, InspectDiffOptions{RedactSecrets: true})
 	envChange := findInspectDiffChange(report, "config.env")
 	if envChange == nil {
 		t.Fatal("config.env change not found")
@@ -102,7 +107,7 @@ func TestBuildInspectDiffReportRedactsSensitiveStringsOutsideEnvAndLabels(t *tes
 		},
 	}
 
-	report := buildInspectDiffReport("left", "right", left, right, InspectDiffOptions{RedactSecrets: true})
+	report := inspectDiffFixtureReport(t, left, right, InspectDiffOptions{RedactSecrets: true})
 	joined := inspectDiffReportText(report)
 	for _, leaked := range []string{
 		"cmd-alpha", "cmd-beta",
@@ -166,6 +171,19 @@ func TestPrintInspectDiffReportIncludesSummaryAndChangedFields(t *testing.T) {
 	}
 }
 
+func inspectDiffFixtureReport(t *testing.T, left, right container.InspectResponse, opts InspectDiffOptions) InspectDiffReport {
+	t.Helper()
+	restore := replaceInspectDiffServiceFactory(&fakeInspectDiffDockerService{
+		inspects: map[string]container.InspectResponse{"left": left, "right": right},
+	})
+	defer restore()
+	report, err := runInspectDiff(t.Context(), "left", "right", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return report
+}
+
 func inspectDiffFixture(image string, env []string, capAdd []string) container.InspectResponse {
 	return container.InspectResponse{
 		Name: "/demo",
@@ -215,5 +233,46 @@ func replaceInspectDiffServiceFactory(fake *fakeInspectDiffDockerService) func()
 	}
 	return func() {
 		newInspectDiffDockerService = previous
+	}
+}
+
+func TestInspectDiffCLIUsesSDKGolden(t *testing.T) {
+	var fixture struct {
+		Left, Right container.InspectResponse
+		Expected    InspectDiffReport
+	}
+	data, err := os.ReadFile("../../../sdk/diff/testdata/inspect.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	restore := replaceInspectDiffServiceFactory(&fakeInspectDiffDockerService{inspects: map[string]container.InspectResponse{"left": fixture.Left, "right": fixture.Right}})
+	defer restore()
+	cmd := NewInspectDiffCommand()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--format", "json", "--redact-profile", "strict", "left", "right"})
+	if err := cmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var got InspectDiffReport
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	fixture.Expected.DockerEndpoint = docker.Endpoint()
+	if !reflect.DeepEqual(got, fixture.Expected) {
+		t.Fatalf("CLI diff %+v, expected %+v", got, fixture.Expected)
+	}
+	for _, format := range []string{"markdown", "html"} {
+		out.Reset()
+		cmd.SetArgs([]string{"--format", format, "--redact-profile", "strict", "left", "right"})
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), "Inspect Diff Report") {
+			t.Fatalf("missing %s report title: %s", format, out.String())
+		}
 	}
 }

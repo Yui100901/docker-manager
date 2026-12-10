@@ -1,0 +1,8 @@
+[
+  "docker", "run", "-d", "--name", "checkout", "--entrypoint", "/bin/start",
+  "--network", "front-net", "--label", "client_secret=<redacted>", "--label", "owner=fulfillment",
+  "--log-driver", "fluentd", "--log-opt", "api_key=<redacted>",
+  "-e", "MODE=test", "-e", "ACCESS_TOKEN=<redacted>",
+  "-v", "shared:/data", "-v", "shared:/shared",
+  "fixture/checkout:stable", "serve", "two words", "a'b", "--token", "<redacted>"
+]

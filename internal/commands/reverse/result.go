@@ -12,6 +12,7 @@ import (
 	"docker-manager/internal/parallel"
 	"docker-manager/internal/runcontrol"
 	"docker-manager/internal/sensitive"
+	"github.com/Yui100901/docker-manager/sdk/runconfig"
 
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/api/types/volume"
@@ -62,7 +63,11 @@ func NewReverseResult(results []ParsedResult, options ReverseOptions) *ReverseRe
 	rr.NetworkMeta = make(map[string]network.Inspect)
 
 	for _, r := range results {
-		rr.RunCommands[r.Name] = r.Command
+		cmd := r.Command
+		if r.ImageArgIndex > 0 {
+			cmd = insertCommandMarker(cmd, r.ImageArgIndex)
+		}
+		rr.RunCommands[r.Name] = cmd
 		rr.ComposeMap[r.Name] = r.Compose
 	}
 	return rr
@@ -93,8 +98,10 @@ func (rr *ReverseResult) DockerRunCommandStringRaw() string {
 	for name, cmd := range rr.RunCommands {
 		// 过滤掉分隔符
 		var filtered []string
+		foundMarker := false
 		for _, c := range cmd {
-			if c == CommandSplitMarker {
+			if c == CommandSplitMarker && !foundMarker {
+				foundMarker = true
 				continue
 			}
 			filtered = append(filtered, c)
@@ -114,7 +121,7 @@ func (rr *ReverseResult) DockerRunCommandStringPretty() string {
 		for i := 2; i < len(cmd); {
 			arg := cmd[i]
 
-			if arg == CommandSplitMarker {
+			if arg == CommandSplitMarker && !foundSplit {
 				foundSplit = true
 				i++
 				continue
@@ -303,15 +310,13 @@ func reverseWithOptions(ctx context.Context, names []string, options ReverseOpti
 	}
 	inspectResults := make([]reverseInspectResult, len(names))
 	parallel.ForEachIndex(ctx, len(names), reverseInspectConcurrency, func(ctx context.Context, i int) {
-		info, err := containerManager.InspectContext(ctx, names[i])
+		parsed, err := runconfig.Reverse(ctx, containerManager, names[i], options.sdkOptions())
 		if err != nil {
 			inspectResults[i].err = err
 			return
 		}
-		parser := NewParser(info, options)
 		inspectResults[i] = reverseInspectResult{
-			info:   info,
-			parsed: parser.ToResult(),
+			parsed: parsed,
 			ok:     true,
 		}
 	})
@@ -331,7 +336,15 @@ func reverseWithOptions(ctx context.Context, names []string, options ReverseOpti
 			continue
 		}
 		results = append(results, item.parsed)
-		collectReverseResourceNames(item.info, volumeNames, networkNames)
+		for _, warning := range item.parsed.Warnings {
+			log.Print(warning)
+		}
+		for _, name := range item.parsed.NamedVolumes {
+			volumeNames[name] = true
+		}
+		for _, name := range item.parsed.Networks {
+			networkNames[name] = true
+		}
 	}
 
 	result := NewReverseResult(results, options)

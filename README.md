@@ -524,7 +524,7 @@ internal/report/                # text/json/markdown/html/SARIF、findings、阈
 internal/runcontrol/            # 命令级并发、外层超时、启动速率和累计资源项控制
 internal/resourcefilter/        # 容器、镜像、volume 本地资源筛选器
 internal/registryauth/          # Docker config、auths 和 credential helper 解析
-internal/runconfig/             # 容器 inspect 到 docker run/compose 的共享解析模型
+sdk/                            # 可独立导入的 Go 模块，提供 inspect 配置还原、差异比较与脱敏
 internal/textfmt/               # 字节大小、速率等文本格式化
 internal/version/               # version 命令和构建版本信息
 scripts/                        # 构建、发布、安装、卸载、检查和端到端脚本

@@ -1,4 +1,10 @@
-package runconfig
+package reverse
+
+import (
+	"docker-manager/internal/sensitive"
+	"github.com/Yui100901/docker-manager/sdk/runconfig"
+	"strings"
+)
 
 type ReverseType string
 
@@ -17,4 +23,16 @@ type ReverseOptions struct {
 	ReverseType       ReverseType // 输出类型: cmd | compose | all
 	RedactSecrets     bool        // 启用 basic 脱敏，兼容旧开关
 	RedactProfile     string      // 脱敏策略: none | basic | strict
+}
+
+func (o ReverseOptions) sdkOptions() runconfig.Options {
+	profile := o.RedactProfile
+	if strings.TrimSpace(profile) == "" {
+		if o.RedactSecrets {
+			profile = string(sensitive.ProfileBasic)
+		} else {
+			profile = string(sensitive.DefaultProfile())
+		}
+	}
+	return runconfig.Options{PreserveVolumes: o.PreserveVolumes, MergePorts: o.MergePorts, FilterDefaultEnvs: o.FilterDefaultEnvs, RedactProfile: profile}
 }
