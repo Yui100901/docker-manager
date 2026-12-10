@@ -3,6 +3,7 @@ package diagnostics
 import (
 	"docker-manager/internal/commandflags"
 	rpt "docker-manager/internal/report"
+	shared "github.com/Yui100901/docker-manager/sdk/diagnostics"
 )
 
 type LogsScanOptions struct {
@@ -52,10 +53,4 @@ type LogsScanContainer struct {
 	ErrorType             string         `json:"-"`
 }
 
-type LogScanMatch struct {
-	LineNumber int      `json:"line_number"`
-	Line       string   `json:"line"`
-	Keywords   []string `json:"keywords"`
-	Before     []string `json:"before,omitempty"`
-	After      []string `json:"after,omitempty"`
-}
+type LogScanMatch = shared.LogScanMatch

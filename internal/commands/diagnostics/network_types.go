@@ -2,6 +2,8 @@ package diagnostics
 
 import (
 	"context"
+	shared "github.com/Yui100901/docker-manager/sdk/diagnostics"
+	"github.com/Yui100901/docker-manager/sdk/engine"
 
 	"docker-manager/internal/commandflags"
 	"docker-manager/internal/docker"
@@ -9,7 +11,6 @@ import (
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
-	mobyclient "github.com/moby/moby/client"
 )
 
 type networkDockerService interface {
@@ -24,11 +25,7 @@ var newNetworkDockerService = func() (networkDockerService, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &dockerNetworkService{cli: cli}, nil
-}
-
-type dockerNetworkService struct {
-	cli *mobyclient.Client
+	return engine.Reader{Client: cli}, nil
 }
 
 type NetworkOptions struct {
@@ -111,19 +108,6 @@ type NetworkContainerRef struct {
 	Risks       []NetworkRisk    `json:"risks,omitempty"`
 }
 
-type PortMappingRef struct {
-	Container     string   `json:"container"`
-	HostIP        string   `json:"host_ip,omitempty"`
-	HostPort      uint16   `json:"host_port,omitempty"`
-	ContainerPort uint16   `json:"container_port"`
-	Protocol      string   `json:"protocol"`
-	Published     bool     `json:"published"`
-	Source        string   `json:"source,omitempty"`
-	Risks         []string `json:"risks,omitempty"`
-}
+type PortMappingRef = shared.PortMappingRef
 
-type NetworkRisk struct {
-	Type       string   `json:"type"`
-	Message    string   `json:"message"`
-	Containers []string `json:"containers,omitempty"`
-}
+type NetworkRisk = shared.NetworkRisk

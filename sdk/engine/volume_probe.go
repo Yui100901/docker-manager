@@ -1,4 +1,4 @@
-package diagnostics
+package engine
 
 import (
 	"bytes"
@@ -11,48 +11,23 @@ import (
 	"strings"
 	"time"
 
-	"docker-manager/internal/docker"
-
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
-	"github.com/moby/moby/api/types/volume"
+
 	mobyclient "github.com/moby/moby/client"
 )
 
+const DefaultProbeImage = "busybox:1.36.1@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
 const volumeProbeOwnerLabel = "com.docker-manager.volume-probe"
 
-func (s *dockerVolumeService) ListVolumes(ctx context.Context) (volume.ListResponse, error) {
-	result, err := s.cli.VolumeList(ctx, mobyclient.VolumeListOptions{Filters: mobyclient.Filters{}})
-	if err != nil {
-		return volume.ListResponse{}, err
-	}
-	return volume.ListResponse{Volumes: result.Items, Warnings: result.Warnings}, nil
-}
-
-func (s *dockerVolumeService) ListContainers(ctx context.Context, all bool) ([]container.Summary, error) {
-	result, err := s.cli.ContainerList(ctx, mobyclient.ContainerListOptions{All: all})
-	if err != nil {
-		return nil, err
-	}
-	return docker.ConvertDockerType[[]container.Summary](result.Items)
-}
-
-func (s *dockerVolumeService) InspectContainer(ctx context.Context, id string) (container.InspectResponse, error) {
-	result, err := s.cli.ContainerInspect(ctx, id, mobyclient.ContainerInspectOptions{})
-	if err != nil {
-		return container.InspectResponse{}, err
-	}
-	return docker.ConvertDockerType[container.InspectResponse](result.Container)
-}
-
-func (s *dockerVolumeService) MeasureVolumeSize(ctx context.Context, volumeName, helperImage string) (size int64, retErr error) {
+func (r Reader) MeasureVolumeSize(ctx context.Context, volumeName, helperImage string) (size int64, retErr error) {
 	size = -1
 	if strings.TrimSpace(helperImage) == "" {
-		helperImage = volumeDefaultSizeImage
+		helperImage = DefaultProbeImage
 	}
-	volumeResult, err := s.cli.VolumeInspect(ctx, volumeName, mobyclient.VolumeInspectOptions{})
+	volumeResult, err := r.Client.VolumeInspect(ctx, volumeName, mobyclient.VolumeInspectOptions{})
 	if err != nil {
 		return -1, fmt.Errorf("inspect volume %q before size probe: %w", volumeName, err)
 	}
@@ -62,38 +37,38 @@ func (s *dockerVolumeService) MeasureVolumeSize(ctx context.Context, volumeName,
 	if strings.TrimSpace(volumeResult.Volume.Mountpoint) == "" {
 		return -1, fmt.Errorf("volume %q has no mountpoint", volumeName)
 	}
-	if _, err := s.cli.ImageInspect(ctx, helperImage); err != nil {
+	if _, err := r.Client.ImageInspect(ctx, helperImage); err != nil {
 		return -1, fmt.Errorf("helper image %q is not available on target Docker: %w", helperImage, err)
 	}
 
 	probeID := newVolumeProbeID()
 	containerName := "dm_volume_size_" + safeVolumeProbeName(volumeName) + "_" + probeID
-	resp, err := s.cli.ContainerCreate(ctx, volumeProbeCreateOptions(volumeResult.Volume.Mountpoint, helperImage, containerName, probeID))
+	resp, err := r.Client.ContainerCreate(ctx, volumeProbeCreateOptions(volumeResult.Volume.Mountpoint, helperImage, containerName, probeID))
 	if err != nil {
-		cleanupErr := removeOwnedVolumeProbeContainer(s.cli, containerName, probeID)
+		cleanupErr := removeOwnedVolumeProbeContainer(r.Client, containerName, probeID)
 		return -1, errors.Join(fmt.Errorf("create size probe container failed: %w", err), cleanupErr)
 	}
 	if strings.TrimSpace(resp.ID) == "" {
-		cleanupErr := removeOwnedVolumeProbeContainer(s.cli, containerName, probeID)
+		cleanupErr := removeOwnedVolumeProbeContainer(r.Client, containerName, probeID)
 		return -1, errors.Join(errors.New("create size probe container returned an empty ID"), cleanupErr)
 	}
 	defer func() {
-		if cleanupErr := removeVolumeProbeContainer(s.cli, resp.ID); cleanupErr != nil {
+		if cleanupErr := removeVolumeProbeContainer(r.Client, resp.ID); cleanupErr != nil {
 			retErr = errors.Join(retErr, cleanupErr)
 		}
 	}()
 
-	if _, err := s.cli.ContainerStart(ctx, resp.ID, mobyclient.ContainerStartOptions{}); err != nil {
+	if _, err := r.Client.ContainerStart(ctx, resp.ID, mobyclient.ContainerStartOptions{}); err != nil {
 		return -1, fmt.Errorf("start size probe container failed: %w", err)
 	}
-	waitResult := s.cli.ContainerWait(ctx, resp.ID, mobyclient.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
+	waitResult := r.Client.ContainerWait(ctx, resp.ID, mobyclient.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
 	select {
 	case waitResp := <-waitResult.Result:
 		if waitResp.Error != nil {
 			return -1, fmt.Errorf("size probe container failed: %s", waitResp.Error.Message)
 		}
 		if waitResp.StatusCode != 0 {
-			stderr := readVolumeProbeLogs(ctx, s.cli, resp.ID, true)
+			stderr := readVolumeProbeLogs(ctx, r.Client, resp.ID, true)
 			return -1, fmt.Errorf("size probe container exit_code=%d stderr=%s", waitResp.StatusCode, strings.TrimSpace(stderr))
 		}
 	case err := <-waitResult.Error:
@@ -104,7 +79,7 @@ func (s *dockerVolumeService) MeasureVolumeSize(ctx context.Context, volumeName,
 		return -1, ctx.Err()
 	}
 
-	stdout := readVolumeProbeLogs(ctx, s.cli, resp.ID, false)
+	stdout := readVolumeProbeLogs(ctx, r.Client, resp.ID, false)
 	fields := strings.Fields(stdout)
 	if len(fields) == 0 {
 		return -1, fmt.Errorf("size probe container produced no output")
@@ -192,7 +167,7 @@ func removeOwnedVolumeProbeContainer(cli *mobyclient.Client, containerName, prob
 	}
 	id := result.Container.ID
 	if id == "" {
-		id = containerName
+		return errors.New("owned probe has no immutable ID; refusing cleanup")
 	}
 	return removeVolumeProbeContainer(cli, id)
 }

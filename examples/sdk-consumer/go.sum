@@ -1,5 +1,5 @@
-github.com/Yui100901/docker-manager/sdk v0.1.0 h1:znrwBCcJ8X8vpYUAl7DcgjdfDluCNhzJDBsMwWcFylU=
-github.com/Yui100901/docker-manager/sdk v0.1.0/go.mod h1:40ob61HEgK+XFw+wYj2uEZpzjLrl1lLJ0DfeHZdyZck=
+github.com/Yui100901/docker-manager/sdk v0.2.0 h1:80Sy0PKZ+xpMUwS4JC+Khd9LKO4lOPDnxQ/dxxOmLko=
+github.com/Yui100901/docker-manager/sdk v0.2.0/go.mod h1:8yuFwNvRe+DQyWnkIBGO8JWsH/4hoGq4jPAvslmdkgQ=
 github.com/docker/go-units v0.5.0 h1:69rxXcBk27SvSaaxTtLh/8llcHD8vYHT7WSdRZ/jvr4=
 github.com/docker/go-units v0.5.0/go.mod h1:fgPhTUdO+D/Jk86RDLlptpiXQzgHJF7gydDDbaIK4Dk=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=

@@ -2,6 +2,7 @@ package diagnostics
 
 import (
 	"context"
+	"github.com/Yui100901/docker-manager/sdk/engine"
 
 	"docker-manager/internal/docker"
 
@@ -28,11 +29,11 @@ type dockerDoctorService struct {
 }
 
 func (s *dockerDoctorService) Ping(ctx context.Context) (mobyclient.PingResult, error) {
-	return s.cli.Ping(ctx, mobyclient.PingOptions{NegotiateAPIVersion: true})
+	return (engine.Reader{Client: s.cli}).Ping(ctx)
 }
 
 func (s *dockerDoctorService) ServerVersion(ctx context.Context) (mobyclient.ServerVersionResult, error) {
-	return s.cli.ServerVersion(ctx, mobyclient.ServerVersionOptions{})
+	return (engine.Reader{Client: s.cli}).ServerVersion(ctx)
 }
 
 func (s *dockerDoctorService) DaemonHost() string {

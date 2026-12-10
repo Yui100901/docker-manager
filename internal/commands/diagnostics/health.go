@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	shared "github.com/Yui100901/docker-manager/sdk/diagnostics"
+	"github.com/Yui100901/docker-manager/sdk/engine"
 	"io"
 	"sort"
 	"strconv"
@@ -33,11 +35,7 @@ var newHealthDockerService = func() (healthDockerService, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &dockerHealthService{cli: cli}, nil
-}
-
-type dockerHealthService struct {
-	cli *mobyclient.Client
+	return engine.Reader{Client: cli}, nil
 }
 
 func NewHealthCommand() *cobra.Command {
@@ -393,55 +391,16 @@ func healthMounts(inspect container.InspectResponse) []HealthMountRef {
 }
 
 func addStateIssues(report *HealthReport, item HealthContainer, inspect container.InspectResponse, opts HealthOptions) {
-	if item.RestartCount >= opts.RestartThreshold && opts.RestartThreshold > 0 {
-		report.Summary.RestartWarnings++
-		report.Issues = append(report.Issues, HealthIssue{
-			Severity:  "warn",
-			Container: item.Name,
-			Type:      "restart-count",
-			Message:   fmt.Sprintf("restart count is %d", item.RestartCount),
-		})
+	issues := shared.StateIssues(item.Name, item.State, item.HealthStatus, item.RestartCount, opts.RestartThreshold, item.FailingStreak, item.ExitCode, inspect.State != nil && inspect.State.OOMKilled)
+	for _, issue := range issues {
+		switch issue.Type {
+		case "restart-count":
+			report.Summary.RestartWarnings++
+		case "unhealthy":
+			report.Summary.Unhealthy++
+		}
 	}
-	if item.HealthStatus == "unhealthy" {
-		report.Summary.Unhealthy++
-		report.Issues = append(report.Issues, HealthIssue{
-			Severity:  "error",
-			Container: item.Name,
-			Type:      "unhealthy",
-			Message:   fmt.Sprintf("healthcheck unhealthy, failing streak=%d", item.FailingStreak),
-		})
-	} else if item.HealthStatus == "starting" {
-		report.Issues = append(report.Issues, HealthIssue{
-			Severity:  "warn",
-			Container: item.Name,
-			Type:      "health-starting",
-			Message:   "healthcheck is still starting",
-		})
-	}
-	if item.State == "restarting" || item.State == "dead" {
-		report.Issues = append(report.Issues, HealthIssue{
-			Severity:  "error",
-			Container: item.Name,
-			Type:      "bad-state",
-			Message:   fmt.Sprintf("container state is %s", item.State),
-		})
-	}
-	if inspect.State != nil && inspect.State.OOMKilled {
-		report.Issues = append(report.Issues, HealthIssue{
-			Severity:  "error",
-			Container: item.Name,
-			Type:      "oom-killed",
-			Message:   "container was OOM killed",
-		})
-	}
-	if item.State != "running" && item.ExitCode != 0 {
-		report.Issues = append(report.Issues, HealthIssue{
-			Severity:  "warn",
-			Container: item.Name,
-			Type:      "non-zero-exit",
-			Message:   fmt.Sprintf("container exited with code %d", item.ExitCode),
-		})
-	}
+	report.Issues = append(report.Issues, issues...)
 }
 
 func addLogDriverIssue(report *HealthReport, item HealthContainer) {
@@ -514,18 +473,7 @@ func findLogMatches(text string, keywords []string) []LogMatch {
 }
 
 func normalizeKeywords(keywords []string) []string {
-	seen := map[string]bool{}
-	var result []string
-	for _, keyword := range keywords {
-		keyword = strings.ToLower(strings.TrimSpace(keyword))
-		if keyword == "" || seen[keyword] {
-			continue
-		}
-		seen[keyword] = true
-		result = append(result, keyword)
-	}
-	sort.Strings(result)
-	return result
+	return shared.NormalizeKeywords(keywords)
 }
 
 func sortHealthReport(report *HealthReport) {
