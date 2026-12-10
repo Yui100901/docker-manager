@@ -1,0 +1,96 @@
+name: Docker SDK and CLI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['sdk/v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GOWORK: 'off'
+  GOFLAGS: '-mod=readonly'
+
+jobs:
+  sdk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: sdk/go.mod
+          cache-dependency-path: sdk/go.sum
+      - name: Test standalone SDK with the race detector
+        working-directory: sdk
+        run: |
+          go mod verify
+          go test -race -count=1 -covermode=atomic -coverprofile="$RUNNER_TEMP/sdk.cover" ./...
+          go vet ./...
+      - name: Check reverse parser coverage
+        run: go run ./scripts/coverage-check -profile "$RUNNER_TEMP/sdk.cover" -package sdk/runconfig=90
+
+  consumers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            examples/sdk-consumer/go.sum
+      - name: Build CLI and external consumer against their published SDK
+        run: |
+          mkdir "$RUNNER_TEMP/consumer"
+          cp -R examples/sdk-consumer/. "$RUNNER_TEMP/consumer/"
+          sdk=github.com/Yui100901/docker-manager/sdk
+          for dir in . "$RUNNER_TEMP/consumer"; do
+            (cd "$dir" && go list -m -json "$sdk" | jq -e '.Replace == null and (.Version | startswith("v"))')
+          done
+          go test -count=1 ./internal/cli ./internal/commands/reverse ./internal/commands/diagnostics
+          go build -o "$RUNNER_TEMP/dm" .
+          cd "$RUNNER_TEMP/consumer"
+          go mod verify
+          go test -count=1 ./...
+          go build -o "$RUNNER_TEMP/compare" .
+      - name: Compare CLI and SDK output using live Docker inspect records
+        run: |
+          cd "$RUNNER_TEMP"
+          docker version
+          docker network create sdk-front
+          docker network create sdk-back
+          docker volume create sdk-data
+          for name in sdk-left sdk-right; do
+            duration=300
+            if [[ "$name" == sdk-right ]]; then duration=600; fi
+            docker run -d --name "$name" --network sdk-front -v sdk-data:/data \
+              -e API_TOKEN=fixture-private-value -e "SITE=$name" busybox:1.36.1 sleep "$duration"
+            docker network connect sdk-back "$name"
+          done
+          docker inspect sdk-left sdk-right > pair.json
+          ./compare pair.json > sdk.json
+          ./dm diff sdk-left sdk-right --format json --redact-profile strict > cli-diff.json
+          ./dm reverse --filter name:sdk-left --reverse-type compose --preserve-volumes \
+            --no-default-envs --no-merge-ports --redact-profile strict > cli-compose.yml
+          if grep -Fq fixture-private-value sdk.json cli-diff.json cli-compose.yml; then
+            echo 'Strict output contains the fixture token'
+            exit 1
+          fi
+          jq -S '.diff | {added, removed, changed}' sdk.json > sdk-changes.json
+          jq -S '{added, removed, changed}' cli-diff.json > cli-changes.json
+          diff -u sdk-changes.json cli-changes.json
+          jq -e 'any(.changed[]; .path == "config.cmd")' cli-changes.json
+          # Compare parsed Compose fields without resolving variables or provisioning resources.
+          ruby -ryaml -rjson -e 'puts JSON.generate(YAML.safe_load_file(ARGV.fetch(0)).fetch("services").fetch("sdk-left"))' \
+            cli-compose.yml > cli-service.json
+          jq -e --slurpfile cli cli-service.json '
+            .reverse.Compose as $sdk | $cli[0] as $svc |
+            $sdk.ContainerName == $svc.container_name and
+            $sdk.Image == $svc.image and
+            $sdk.Command == $svc.command and
+            $sdk.Volumes == $svc.volumes and
+            (.reverse.Networks | sort) == ["sdk-back", "sdk-front"]
+          ' sdk.json

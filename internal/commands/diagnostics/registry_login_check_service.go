@@ -5,8 +5,8 @@ import (
 
 	"docker-manager/internal/docker"
 
+	"github.com/Yui100901/docker-manager/sdk/engine"
 	"github.com/moby/moby/api/types/registry"
-	mobyclient "github.com/moby/moby/client"
 )
 
 type registryLoginDockerService interface {
@@ -18,11 +18,7 @@ var newRegistryLoginDockerService = func() (registryLoginDockerService, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &dockerRegistryLoginService{cli: cli}, nil
-}
-
-type dockerRegistryLoginService struct {
-	cli *mobyclient.Client
+	return engine.Reader{Client: cli}, nil
 }
 
 func dockerRegistryLogin(ctx context.Context, registryName string, cred registryCredential, credentialAllowed bool) CheckResult {
@@ -50,18 +46,4 @@ func dockerRegistryLogin(ctx context.Context, registryName string, cred registry
 		return CheckResult{Status: "ok", Message: resp.Status}
 	}
 	return CheckResult{Status: "ok", Message: "Docker registry 登录已接受"}
-}
-
-func (s *dockerRegistryLoginService) RegistryLogin(ctx context.Context, auth registry.AuthConfig) (registry.AuthResponse, error) {
-	result, err := s.cli.RegistryLogin(ctx, mobyclient.RegistryLoginOptions{
-		Username:      auth.Username,
-		Password:      auth.Password,
-		ServerAddress: auth.ServerAddress,
-		IdentityToken: auth.IdentityToken,
-		RegistryToken: auth.RegistryToken,
-	})
-	if err != nil {
-		return registry.AuthResponse{}, err
-	}
-	return result.Auth, nil
 }

@@ -1,10 +1,9 @@
 package diagnostics
 
 import (
-	"fmt"
-	"net/netip"
+	shared "github.com/Yui100901/docker-manager/sdk/diagnostics"
+
 	"sort"
-	"strings"
 )
 
 func sortNetworkReport(report *NetworkReport) {
@@ -93,36 +92,8 @@ func groupNetworkReportByContainer(report *NetworkReport) {
 	}
 }
 
-func normalizeHostIP(ip any) string {
-	value := strings.TrimSpace(formatNetworkValue(ip))
-	switch value {
-	case "", "invalid IP", "0.0.0.0", "::", "[::]":
-		return "0.0.0.0"
-	default:
-		return value
-	}
-}
-
 func formatNetworkValue(value any) string {
-	if value == nil {
-		return ""
-	}
-	switch typed := value.(type) {
-	case netip.Addr:
-		if !typed.IsValid() {
-			return ""
-		}
-		return typed.String()
-	case netip.Prefix:
-		if !typed.IsValid() {
-			return ""
-		}
-		return typed.String()
-	}
-	if stringer, ok := value.(fmt.Stringer); ok {
-		return stringer.String()
-	}
-	return fmt.Sprint(value)
+	return shared.FormatNetworkValue(value)
 }
 
 func cloneNetworkValueMap[T any](values map[string]T) map[string]string {
@@ -137,14 +108,5 @@ func cloneNetworkValueMap[T any](values map[string]T) map[string]string {
 }
 
 func isPublicHostIP(ip string) bool {
-	return ip == "0.0.0.0" || ip == "::" || ip == "[::]"
-}
-
-func appendUnique(items []string, item string) []string {
-	for _, existing := range items {
-		if existing == item {
-			return items
-		}
-	}
-	return append(items, item)
+	return shared.IsPublicHostIP(ip)
 }

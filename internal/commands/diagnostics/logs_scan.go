@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	shared "github.com/Yui100901/docker-manager/sdk/diagnostics"
+	"github.com/Yui100901/docker-manager/sdk/engine"
 	"io"
 	"sort"
 	"strconv"
@@ -33,11 +35,7 @@ var newLogsScanDockerService = func() (logsScanDockerService, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &dockerLogsScanService{cli: cli}, nil
-}
-
-type dockerLogsScanService struct {
-	cli *mobyclient.Client
+	return engine.Reader{Client: cli}, nil
 }
 
 func NewLogsScanCommand() *cobra.Command {
@@ -369,32 +367,7 @@ func findLogScanMatches(text string, keywords []string, contextLines int) []LogS
 }
 
 func findLogScanMatchesWithContext(ctx context.Context, text string, keywords []string, contextLines int) ([]LogScanMatch, error) {
-	lines := splitLogLines(text)
-	var matches []LogScanMatch
-	for i, line := range lines {
-		if err := ctx.Err(); err != nil {
-			return matches, err
-		}
-		lower := strings.ToLower(line)
-		var found []string
-		for _, keyword := range keywords {
-			if strings.Contains(lower, keyword) {
-				found = append(found, keyword)
-			}
-		}
-		if len(found) == 0 {
-			continue
-		}
-		match := LogScanMatch{
-			LineNumber: i + 1,
-			Line:       line,
-			Keywords:   found,
-			Before:     surroundingLines(lines, i-contextLines, i),
-			After:      surroundingLines(lines, i+1, i+1+contextLines),
-		}
-		matches = append(matches, match)
-	}
-	return matches, nil
+	return shared.MatchLogs(ctx, text, keywords, contextLines)
 }
 
 func redactLogScanMatches(matches []LogScanMatch, profile sensitiveProfile) {
@@ -403,31 +376,6 @@ func redactLogScanMatches(matches []LogScanMatch, profile sensitiveProfile) {
 		matches[i].Before = redactStringSliceWithProfile(matches[i].Before, profile)
 		matches[i].After = redactStringSliceWithProfile(matches[i].After, profile)
 	}
-}
-
-func splitLogLines(text string) []string {
-	var lines []string
-	for _, rawLine := range strings.Split(text, "\n") {
-		line := strings.TrimRight(rawLine, "\r")
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		lines = append(lines, line)
-	}
-	return lines
-}
-
-func surroundingLines(lines []string, start, end int) []string {
-	if start < 0 {
-		start = 0
-	}
-	if end > len(lines) {
-		end = len(lines)
-	}
-	if start >= end {
-		return nil
-	}
-	return append([]string(nil), lines[start:end]...)
 }
 
 func printLogsScanReport(w io.Writer, report LogsScanReport) {
@@ -465,24 +413,4 @@ func sortLogsScanReport(report *LogsScanReport) {
 	sort.Slice(report.Containers, func(i, j int) bool {
 		return report.Containers[i].Name < report.Containers[j].Name
 	})
-}
-
-func (s *dockerLogsScanService) ListContainers(ctx context.Context, all bool) ([]container.Summary, error) {
-	result, err := s.cli.ContainerList(ctx, mobyclient.ContainerListOptions{All: all})
-	if err != nil {
-		return nil, err
-	}
-	return docker.ConvertDockerType[[]container.Summary](result.Items)
-}
-
-func (s *dockerLogsScanService) InspectContainer(ctx context.Context, id string) (container.InspectResponse, error) {
-	result, err := s.cli.ContainerInspect(ctx, id, mobyclient.ContainerInspectOptions{})
-	if err != nil {
-		return container.InspectResponse{}, err
-	}
-	return docker.ConvertDockerType[container.InspectResponse](result.Container)
-}
-
-func (s *dockerLogsScanService) ContainerLogs(ctx context.Context, id string, options mobyclient.ContainerLogsOptions) (io.ReadCloser, error) {
-	return s.cli.ContainerLogs(ctx, id, options)
 }

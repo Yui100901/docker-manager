@@ -1,0 +1,29 @@
+name: Docker SDK container replacement
+on:
+  pull_request:
+    paths: ['sdk/rerun/**', 'internal/commands/reverse/rerun*.go', '.github/workflows/sdk-rerun.yml']
+  push:
+    branches: [main]
+    paths: ['sdk/rerun/**', 'internal/commands/reverse/rerun*.go', '.github/workflows/sdk-rerun.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  daemon:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: sdk/go.mod
+          cache-dependency-path: sdk/go.sum
+      - run: docker pull busybox:1.36.1
+      - name: Verify running, stopped, start failure and readiness rollback
+        working-directory: sdk
+        env:
+          GOWORK: 'off'
+          DM_RERUN_LIVE: '1'
+        run: go test -count=1 -race -v ./rerun

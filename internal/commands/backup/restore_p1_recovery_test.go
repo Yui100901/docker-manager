@@ -189,7 +189,7 @@ func TestRollbackRestoredContainerReconcilesCommittedResponseErrors(t *testing.T
 	service.startCommitError = map[string]bool{"old-id": true}
 
 	err := rollbackRestoredContainer(service, "new-id", candidateOwner, &stagedRestoreReplacement{
-		oldID: "old-id", targetName: "demo", backupName: "demo-dm-restore-rollback-existing", wasRunning: true,
+		OriginalID: "old-id", TargetName: "demo", BackupName: "demo-dm-restore-rollback-existing", WasRunning: true,
 	})
 	if err != nil {
 		t.Fatalf("rollbackRestoredContainer() error = %v, want committed response errors reconciled", err)
@@ -219,7 +219,7 @@ func TestRollbackRestoredContainerReportsUnresolvedResponseErrors(t *testing.T) 
 	service.startErrors = map[string]error{"old-id": responseLost}
 
 	err := rollbackRestoredContainer(service, "new-id", candidateOwner, &stagedRestoreReplacement{
-		oldID: "old-id", targetName: "demo", backupName: "demo-dm-restore-rollback-existing", wasRunning: true,
+		OriginalID: "old-id", TargetName: "demo", BackupName: "demo-dm-restore-rollback-existing", WasRunning: true,
 	})
 	if err == nil {
 		t.Fatal("rollbackRestoredContainer() error = nil, want unresolved rollback state")

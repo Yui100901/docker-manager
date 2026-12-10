@@ -1,0 +1,20 @@
+{
+  "Id": "fixture-container-id",
+  "Name": "/checkout",
+  "Config": {
+    "Image": "fixture/checkout:stable",
+    "Env": ["MODE=test", "ACCESS_TOKEN=fixture-token"],
+    "Labels": {"owner": "fulfillment", "client_secret": "fixture-secret"},
+    "Entrypoint": ["/bin/start"],
+    "Cmd": ["serve", "two words", "a'b", "--token", "fixture-argument"]
+  },
+  "HostConfig": {
+    "NetworkMode": "front-net",
+    "LogConfig": {"Type": "fluentd", "Config": {"api_key": "fixture-log-key"}}
+  },
+  "Mounts": [
+    {"Type": "volume", "Name": "shared", "Destination": "/data"},
+    {"Type": "volume", "Name": "shared", "Destination": "/shared"}
+  ],
+  "NetworkSettings": {"Networks": {"back-net": {}, "front-net": {}}}
+}

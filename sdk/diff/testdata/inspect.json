@@ -1,0 +1,125 @@
+{
+  "left": {
+    "Name": "/left",
+    "Config": {
+      "Image": "app:stable",
+      "Env": [
+        "PASSWORD=old-private",
+        "MODE=one"
+      ],
+      "Entrypoint": [
+        "/usr/bin/env",
+        "sh"
+      ],
+      "Cmd": [
+        "-c",
+        "echo 'left & right'; token=old-secret"
+      ]
+    },
+    "HostConfig": {
+      "Binds": [
+        "shared-data:/app",
+        "/etc/service:/etc/service:ro"
+      ]
+    },
+    "Mounts": [
+      {
+        "Type": "volume",
+        "Name": "shared-data",
+        "Destination": "/app",
+        "RW": true
+      },
+      {
+        "Type": "bind",
+        "Source": "/etc/service",
+        "Destination": "/etc/service",
+        "RW": false
+      }
+    ],
+    "NetworkSettings": {
+      "Networks": {
+        "front": {
+          "Aliases": [
+            "api",
+            "app"
+          ]
+        },
+        "back": {
+          "Aliases": [
+            "svc"
+          ]
+        }
+      }
+    }
+  },
+  "right": {
+    "Name": "/right",
+    "Config": {
+      "Image": "app:stable",
+      "Env": [
+        "MODE=two",
+        "PASSWORD=new-private"
+      ],
+      "Entrypoint": [
+        "/usr/bin/env",
+        "sh"
+      ],
+      "Cmd": [
+        "-c",
+        "echo 'right & left'; token=new-secret"
+      ]
+    },
+    "HostConfig": {
+      "Binds": [
+        "/etc/service:/etc/service:ro",
+        "shared-data:/app"
+      ]
+    },
+    "Mounts": [
+      {
+        "Type": "bind",
+        "Source": "/etc/service",
+        "Destination": "/etc/service",
+        "RW": false
+      },
+      {
+        "Type": "volume",
+        "Name": "shared-data",
+        "Destination": "/app",
+        "RW": true
+      }
+    ],
+    "NetworkSettings": {
+      "Networks": {
+        "front": {
+          "Aliases": [
+            "app",
+            "api"
+          ]
+        },
+        "back": {
+          "Aliases": [
+            "svc"
+          ]
+        }
+      }
+    }
+  },
+  "expected": {
+    "docker_endpoint": "fixture",
+    "left_name": "left",
+    "right_name": "right",
+    "changed": [
+      {
+        "path": "config.cmd",
+        "left": "[\"-c\",\"echo 'left & right'; token=<redacted>\"]",
+        "right": "[\"-c\",\"echo 'right & left'; token=<redacted>\"]"
+      },
+      {
+        "path": "config.env",
+        "left": "{\"MODE\":\"one\",\"PASSWORD\":\"<redacted>\"}",
+        "right": "{\"MODE\":\"two\",\"PASSWORD\":\"<redacted>\"}"
+      }
+    ]
+  }
+}

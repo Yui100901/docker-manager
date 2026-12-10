@@ -104,7 +104,7 @@ func TestRunImageTreeCallsInspectAndHistory(t *testing.T) {
 	if _, err := runImageTree(context.Background(), "busybox:latest", ImageTreeOptions{Top: 5}); err != nil {
 		t.Fatalf("runImageTree() error = %v", err)
 	}
-	wantCalls := "inspect:busybox:latest,history:busybox:latest,list-images,list-containers"
+	wantCalls := "inspect:busybox:latest,history:sha256:abc,list-images,list-containers"
 	if strings.Join(fake.calls, ",") != wantCalls {
 		t.Fatalf("calls = %#v, want %s", fake.calls, wantCalls)
 	}

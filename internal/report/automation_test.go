@@ -60,7 +60,11 @@ func TestEvaluateResolvedFindingDoesNotFailNoteGate(t *testing.T) {
 }
 
 func TestPrintEvaluatedSARIFIsStableAndRedacted(t *testing.T) {
-	evaluation := (&Policy{failOn: LevelWarning}).Evaluate(EvaluationInput{
+	policy, err := ParsePolicy("warning", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evaluation := policy.Evaluate(EvaluationInput{
 		Command:             "health",
 		DockerEndpoint:      "tcp://user:password@example:2375",
 		GeneratedAt:         "2026-08-27T00:00:00Z",

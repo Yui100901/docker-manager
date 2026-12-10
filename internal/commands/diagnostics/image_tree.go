@@ -6,7 +6,6 @@ import (
 	"io"
 	"sort"
 	"strings"
-	"time"
 
 	"docker-manager/internal/commandflags"
 	"docker-manager/internal/completion"
@@ -15,6 +14,7 @@ import (
 	rpt "docker-manager/internal/report"
 	"docker-manager/internal/runcontrol"
 
+	shared "github.com/Yui100901/docker-manager/sdk/images"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
 	"github.com/spf13/cobra"
@@ -63,7 +63,10 @@ func runImageTree(ctx context.Context, imageRef string, opts ImageTreeOptions) (
 	if err != nil {
 		return ImageTreeReport{}, fmt.Errorf("inspect image %s: %w", imageRef, err)
 	}
-	history, err := svc.ImageHistory(ctx, imageRef)
+	if inspect.ID == "" {
+		return ImageTreeReport{}, fmt.Errorf("inspect image %s: missing ID", imageRef)
+	}
+	history, err := svc.ImageHistory(ctx, inspect.ID)
 	if err != nil {
 		return ImageTreeReport{}, fmt.Errorf("history image %s: %w", imageRef, err)
 	}
@@ -119,46 +122,7 @@ func inspectImageTreeContainers(ctx context.Context, svc imageTreeDockerService,
 }
 
 func buildImageTreeReport(imageRef string, inspect image.InspectResponse, history []image.HistoryResponseItem, opts ImageTreeOptions) ImageTreeReport {
-	report := ImageTreeReport{
-		DockerEndpoint: docker.Endpoint(),
-		ImageRef:       imageRef,
-		ID:             normalizeImageID(inspect.ID),
-		RepoTags:       sortedStrings(inspect.RepoTags),
-		RepoDigests:    sortedStrings(inspect.RepoDigests),
-		Platform:       imagePlatform(inspect),
-		Created:        inspect.Created,
-		Size:           inspect.Size,
-		RootFSType:     inspect.RootFS.Type,
-		RootFSLayers:   append([]string(nil), inspect.RootFS.Layers...),
-	}
-
-	ordered := append([]image.HistoryResponseItem(nil), history...)
-	reverseHistory(ordered)
-	for i, item := range ordered {
-		layer := ImageLayerInfo{
-			Index:       i + 1,
-			ID:          normalizeLayerID(item.ID),
-			Created:     formatUnixTime(item.Created),
-			CreatedBy:   cleanCreatedBy(item.CreatedBy),
-			Size:        item.Size,
-			SizePercent: sizePercent(item.Size, inspect.Size),
-			Tags:        sortedStrings(item.Tags),
-			Comment:     item.Comment,
-			Metadata:    isMetadataLayer(item),
-		}
-		if item.Size > 0 {
-			report.HistorySize += item.Size
-		}
-		if layer.Metadata {
-			report.MetadataCount++
-		} else {
-			report.LayerCount++
-		}
-		report.History = append(report.History, layer)
-	}
-
-	report.LargestLayers = largestImageLayers(report.History, opts.Top)
-	return report
+	return ImageTreeReport(shared.BuildTree(docker.Endpoint(), imageRef, inspect, history, opts.Top))
 }
 
 func printImageTreeReport(w io.Writer, report ImageTreeReport, opts ImageTreeOptions) {
@@ -290,86 +254,8 @@ func imageUsedByContainers(targetID string, containers []container.Summary, insp
 	return refs
 }
 
-func largestImageLayers(layers []ImageLayerInfo, top int) []ImageLayerInfo {
-	if top <= 0 {
-		return nil
-	}
-	candidates := make([]ImageLayerInfo, 0, len(layers))
-	for _, layer := range layers {
-		if layer.Size <= 0 {
-			continue
-		}
-		candidates = append(candidates, layer)
-	}
-	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].Size == candidates[j].Size {
-			return candidates[i].Index < candidates[j].Index
-		}
-		return candidates[i].Size > candidates[j].Size
-	})
-	if len(candidates) > top {
-		candidates = candidates[:top]
-	}
-	return candidates
-}
-
-func reverseHistory(history []image.HistoryResponseItem) {
-	for i, j := 0, len(history)-1; i < j; i, j = i+1, j-1 {
-		history[i], history[j] = history[j], history[i]
-	}
-}
-
-func normalizeLayerID(id string) string {
-	if id == "" || id == "<missing>" {
-		return "<missing>"
-	}
-	return strings.TrimPrefix(id, "sha256:")
-}
-
 func normalizeImageID(id string) string {
 	return strings.TrimPrefix(strings.TrimSpace(id), "sha256:")
-}
-
-func isMetadataLayer(item image.HistoryResponseItem) bool {
-	return item.ID == "" || item.ID == "<missing>" || item.Size == 0
-}
-
-func cleanCreatedBy(value string) string {
-	value = strings.TrimSpace(value)
-	value = strings.TrimPrefix(value, "/bin/sh -c #(nop) ")
-	value = strings.TrimPrefix(value, "/bin/sh -c ")
-	if value == "" {
-		return "<unknown>"
-	}
-	return value
-}
-
-func imagePlatform(inspect image.InspectResponse) string {
-	platform := inspect.Os
-	if platform == "" {
-		platform = "unknown"
-	}
-	if inspect.Architecture != "" {
-		platform += "/" + inspect.Architecture
-	}
-	if inspect.Variant != "" {
-		platform += "/" + inspect.Variant
-	}
-	return platform
-}
-
-func formatUnixTime(created int64) string {
-	if created <= 0 {
-		return ""
-	}
-	return time.Unix(created, 0).UTC().Format(time.RFC3339)
-}
-
-func sizePercent(size, total int64) float64 {
-	if size <= 0 || total <= 0 {
-		return 0
-	}
-	return float64(size) / float64(total) * 100
 }
 
 func displayLayerText(value string, noTrunc bool, max int) string {

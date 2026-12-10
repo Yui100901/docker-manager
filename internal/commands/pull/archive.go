@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/Yui100901/MyGo/struct_utils"
+	shared "github.com/Yui100901/docker-manager/sdk/images"
 	digest "github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
@@ -30,17 +31,11 @@ func prepareWorkspace(info *ImageInfo) (string, error) {
 }
 
 func createManifestFile(info *ImageInfo, manifest *ocispec.Manifest, tempDir string) error {
-	configFileName, err := configBlobFileName(manifest.Config)
+	_, err := configBlobFileName(manifest.Config)
 	if err != nil {
 		return err
 	}
-	manifestContent := []*ImageManifest{
-		{
-			Config:   configFileName,
-			Layers:   getLayerPaths(manifest.Layers),
-			RepoTags: []string{fmt.Sprintf("%s:%s", imagePath(info), info.Tag)},
-		},
-	}
+	manifestContent := []shared.ArchiveManifest{shared.DockerManifest(manifest, fmt.Sprintf("%s:%s", imagePath(info), info.Tag))}
 
 	data, err := struct_utils.MarshalData(manifestContent, struct_utils.JSON)
 	if err != nil {
@@ -48,14 +43,6 @@ func createManifestFile(info *ImageInfo, manifest *ocispec.Manifest, tempDir str
 	}
 
 	return writeFileWithinRoot(tempDir, "manifest.json", data, 0644)
-}
-
-func getLayerPaths(layers []ocispec.Descriptor) []string {
-	paths := make([]string, 0, len(layers))
-	for _, layer := range layers {
-		paths = append(paths, fmt.Sprintf("%s/layer.tar", sha256Hash(string(layer.Digest))))
-	}
-	return paths
 }
 
 func packageImage(ctx context.Context, tempDir, outputFile string) error {

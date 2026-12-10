@@ -3,22 +3,9 @@ package diagnostics
 import (
 	"context"
 	"fmt"
-	"maps"
 
 	"docker-manager/internal/runcontrol"
-
-	"github.com/moby/moby/api/types/volume"
 )
-
-type pruneVolumeSnapshot struct {
-	Name       string
-	CreatedAt  string
-	Driver     string
-	Mountpoint string
-	Scope      string
-	Labels     map[string]string
-	Options    map[string]string
-}
 
 func inspectPruneVolumeRefs(ctx context.Context, svc pruneDockerService) (map[string][]VolumeContainerRef, []string, error) {
 	if err := ctx.Err(); err != nil {
@@ -35,30 +22,4 @@ func inspectPruneVolumeRefs(ctx context.Context, svc pruneDockerService) (map[st
 		return nil, nil, err
 	}
 	return inspectVolumeContainerRefs(ctx, svc, containers)
-}
-
-func newPruneVolumeSnapshot(vol *volume.Volume) *pruneVolumeSnapshot {
-	if vol == nil {
-		return nil
-	}
-	return &pruneVolumeSnapshot{
-		Name:       vol.Name,
-		CreatedAt:  vol.CreatedAt,
-		Driver:     vol.Driver,
-		Mountpoint: vol.Mountpoint,
-		Scope:      vol.Scope,
-		Labels:     maps.Clone(vol.Labels),
-		Options:    maps.Clone(vol.Options),
-	}
-}
-
-func (snapshot *pruneVolumeSnapshot) matches(vol volume.Volume) bool {
-	return snapshot != nil &&
-		snapshot.Name == vol.Name &&
-		snapshot.CreatedAt == vol.CreatedAt &&
-		snapshot.Driver == vol.Driver &&
-		snapshot.Mountpoint == vol.Mountpoint &&
-		snapshot.Scope == vol.Scope &&
-		maps.Equal(snapshot.Labels, vol.Labels) &&
-		maps.Equal(snapshot.Options, vol.Options)
 }

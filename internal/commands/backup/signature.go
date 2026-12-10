@@ -5,13 +5,14 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/pem"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/Yui100901/docker-manager/sdk/bundle"
 )
 
 const maxBackupKeyFileSize = 1024 * 1024
@@ -31,16 +32,7 @@ func signBackupChecksumsWithContext(ctx context.Context, root, privateKeyPath st
 	if err != nil {
 		return fmt.Errorf("parse signing key: %w", err)
 	}
-	checksums, err := readLimitedBackupFile(ctx, filepath.Join(root, backupChecksumName), maxBackupKeyFileSize)
-	if err != nil {
-		return fmt.Errorf("read checksums for signing: %w", err)
-	}
-	signature := ed25519.Sign(privateKey, checksums)
-	encoded := base64.StdEncoding.EncodeToString(signature) + "\n"
-	if err := writePrivateBackupFile(filepath.Join(root, backupSignatureName), []byte(encoded), 0600); err != nil {
-		return fmt.Errorf("write backup signature: %w", err)
-	}
-	return nil
+	return bundle.Sign(ctx, root, privateKey)
 }
 
 func verifyBackupSignatureWithContext(ctx context.Context, root, publicKeyPath string) (string, error) {
@@ -61,22 +53,7 @@ func verifyBackupSignatureWithContext(ctx context.Context, root, publicKeyPath s
 	if err != nil {
 		return "", fmt.Errorf("parse trusted public key: %w", err)
 	}
-	checksums, err := readLimitedBackupFile(ctx, filepath.Join(root, backupChecksumName), maxBackupKeyFileSize)
-	if err != nil {
-		return "", fmt.Errorf("read signed checksums: %w", err)
-	}
-	encodedSignature, err := readLimitedBackupFile(ctx, filepath.Join(root, backupSignatureName), maxBackupKeyFileSize)
-	if err != nil {
-		return "", fmt.Errorf("read backup signature: %w", err)
-	}
-	signature, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(encodedSignature)))
-	if err != nil {
-		return "", fmt.Errorf("decode backup signature: %w", err)
-	}
-	if len(signature) != ed25519.SignatureSize || !ed25519.Verify(publicKey, checksums, signature) {
-		return "", fmt.Errorf("backup signature verification failed")
-	}
-	return "Ed25519 签名已验证", nil
+	return bundle.VerifySignature(ctx, root, publicKey)
 }
 
 func requireBackupKeyOutsideRoot(root, keyPath, description string) error {

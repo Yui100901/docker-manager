@@ -3,6 +3,7 @@ package diagnostics
 import (
 	"docker-manager/internal/commandflags"
 	rpt "docker-manager/internal/report"
+	shared "github.com/Yui100901/docker-manager/sdk/diagnostics"
 )
 
 type HealthOptions struct {
@@ -103,9 +104,4 @@ type LogMatch struct {
 	Keywords []string `json:"keywords"`
 }
 
-type HealthIssue struct {
-	Severity  string `json:"severity"`
-	Container string `json:"container,omitempty"`
-	Type      string `json:"type"`
-	Message   string `json:"message"`
-}
+type HealthIssue = shared.HealthIssue

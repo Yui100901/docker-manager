@@ -4,7 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
-	"net"
+	"github.com/Yui100901/docker-manager/sdk/engine"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -286,13 +286,7 @@ func buildMobyClient(opts resolvedClientOptions) (*mobyclient.Client, Connection
 	if timeout <= 0 {
 		timeout = DefaultRequestTimeout
 	}
-	transport := &http.Transport{
-		MaxIdleConns:          6,
-		IdleConnTimeout:       30 * time.Second,
-		TLSHandshakeTimeout:   timeout,
-		ResponseHeaderTimeout: timeout,
-	}
-	clientOpts := make([]mobyclient.Opt, 0, 6)
+	var tlsCfg *tls.Config
 	if tlsEnabled {
 		tlsConfig, caSource, err := loadDockerTLSConfig(opts.CertPath, opts.TLSVerify)
 		info.CASource = caSource
@@ -300,28 +294,9 @@ func buildMobyClient(opts resolvedClientOptions) (*mobyclient.Client, Connection
 			return nil, info, err
 		}
 		info.ClientCertificate = true
-		transport.TLSClientConfig = tlsConfig
+		tlsCfg = tlsConfig
 	}
-	httpClient := &http.Client{
-		Transport:     transport,
-		CheckRedirect: mobyclient.CheckRedirect,
-	}
-	clientOpts = append(clientOpts, mobyclient.WithHTTPClient(httpClient))
-	clientOpts = append(clientOpts, mobyclient.WithHost(host))
-	if endpointTransport == "tcp" {
-		dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
-		clientOpts = append(clientOpts, mobyclient.WithDialContext(dialer.DialContext))
-	}
-	if tlsEnabled {
-		clientOpts = append(clientOpts, mobyclient.WithScheme("https"))
-	} else {
-		clientOpts = append(clientOpts, mobyclient.WithScheme("http"))
-	}
-	if opts.APIVersion != "" {
-		clientOpts = append(clientOpts, mobyclient.WithAPIVersion(opts.APIVersion))
-	}
-
-	cli, err := mobyclient.New(clientOpts...)
+	cli, err := engine.New(engine.Options{Host: host, Timeout: timeout, TLSConfig: tlsCfg, APIVersion: opts.APIVersion, Proxy: http.ProxyFromEnvironment})
 	if err != nil {
 		return nil, info, fmt.Errorf("initialize Docker client: %w", err)
 	}

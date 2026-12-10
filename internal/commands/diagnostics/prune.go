@@ -3,6 +3,7 @@ package diagnostics
 import (
 	"context"
 	"fmt"
+	"github.com/Yui100901/docker-manager/sdk/prune"
 	"io"
 
 	"docker-manager/internal/audit"
@@ -101,27 +102,8 @@ func runPruneReport(ctx context.Context, opts PruneReportOptions) (PruneReport, 
 	if err != nil {
 		return PruneReport{}, err
 	}
-	usage, err := svc.DiskUsage(ctx, pruneDiskUsageOptions(scope))
-	if err != nil {
-		return PruneReport{}, err
-	}
-	if err := checkPruneUsageItems(ctx, scope, usage); err != nil {
-		return PruneReport{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return PruneReport{}, err
-	}
-
-	var volumeRefs map[string][]VolumeContainerRef
-	var volumeWarnings []string
-	if scope.includes(pruneKindVolume) && len(usage.Volumes) > 0 {
-		volumeRefs, volumeWarnings, err = inspectPruneVolumeRefs(ctx, svc)
-		if err != nil {
-			return PruneReport{}, err
-		}
-	}
-
-	report, err := buildPruneReportWithVolumeRefs(ctx, usage, scope, volumeRefs, volumeWarnings)
+	plan, err := prune.PreviewScope(ctx, svc, docker.Endpoint(), scope, checkPruneUsageItems, checkedVolumeRefs)
+	report := reportFromPlan(plan)
 	if err != nil {
 		return report, err
 	}
@@ -158,16 +140,16 @@ func runPruneReport(ctx context.Context, opts PruneReportOptions) (PruneReport, 
 // atomic, so a failed budget check cannot partially consume the allowance.
 func checkPruneUsageItems(ctx context.Context, scope PruneScope, usage pruneDiskUsage) error {
 	count := 0
-	if scope.includes(pruneKindContainer) {
+	if scope.Includes(pruneKindContainer) {
 		count += len(usage.Containers)
 	}
-	if scope.includes(pruneKindImage) {
+	if scope.Includes(pruneKindImage) {
 		count += len(usage.Images)
 	}
-	if scope.includes(pruneKindVolume) {
+	if scope.Includes(pruneKindVolume) {
 		count += len(usage.Volumes)
 	}
-	if scope.includesBuildCache() {
+	if scope.IncludesBuildCache() {
 		count += len(usage.BuildCache)
 	}
 	return runcontrol.CheckItems(ctx, "prune", count)

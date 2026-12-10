@@ -1,0 +1,28 @@
+[
+  {
+    "Id": "old-instance",
+    "Name": "/orders",
+    "Config": {
+      "Image": "example/orders:1",
+      "Env": ["API_TOKEN=fixture-secret-alpha", "LANG=C"],
+      "Entrypoint": ["/app/serve"],
+      "Cmd": ["--title", "orders & billing"]
+    },
+    "HostConfig": {"NetworkMode": "frontend"},
+    "Mounts": [{"Type":"volume","Name":"shared-data","Destination":"/data","RW":true}],
+    "NetworkSettings": {"Networks":{"frontend":{"NetworkID":"front","Aliases":["orders"]},"storage":{"NetworkID":"db"}}}
+  },
+  {
+    "Id": "new-instance",
+    "Name": "/orders",
+    "Config": {
+      "Image": "example/orders:2",
+      "Env": ["API_TOKEN=fixture-secret-beta", "LANG=C"],
+      "Entrypoint": ["/app/serve"],
+      "Cmd": ["--title", "orders & billing"]
+    },
+    "HostConfig": {"NetworkMode": "frontend"},
+    "Mounts": [{"Type":"volume","Name":"shared-data","Destination":"/data","RW":true}],
+    "NetworkSettings": {"Networks":{"frontend":{"NetworkID":"front","Aliases":["orders"]},"storage":{"NetworkID":"db"}}}
+  }
+]

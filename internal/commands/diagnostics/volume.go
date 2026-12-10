@@ -3,6 +3,8 @@ package diagnostics
 import (
 	"context"
 	"fmt"
+	shared "github.com/Yui100901/docker-manager/sdk/diagnostics"
+	"github.com/Yui100901/docker-manager/sdk/engine"
 	"io"
 	"io/fs"
 	"os"
@@ -23,7 +25,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/volume"
-	mobyclient "github.com/moby/moby/client"
+
 	"github.com/spf13/cobra"
 )
 
@@ -32,7 +34,7 @@ const (
 	volumeSizeModeDockerRun = "docker-run"
 	volumeSizeModeLocalGo   = "local-go"
 	volumeSizeModeAuto      = "auto"
-	volumeDefaultSizeImage  = "busybox:1.36.1@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
+	volumeDefaultSizeImage  = engine.DefaultProbeImage
 )
 
 type volumeDockerService interface {
@@ -51,14 +53,10 @@ var newVolumeDockerService = func() (volumeDockerService, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &dockerVolumeService{cli: cli}, nil
+	return engine.Reader{Client: cli}, nil
 }
 
 var measureLocalVolumeSize = measureLocalVolumeSizeWithGo
-
-type dockerVolumeService struct {
-	cli *mobyclient.Client
-}
 
 func NewVolumesReportCommand() *cobra.Command {
 	cmd := newVolumeListUnusedCommand()
@@ -485,13 +483,7 @@ func sortVolumeContainerRefs(refs map[string][]VolumeContainerRef) {
 }
 
 func volumeUsageStatus(ref VolumeRef) string {
-	if len(ref.Containers) > 0 || ref.RefCount > 0 {
-		return "used"
-	}
-	if ref.RefCount == 0 {
-		return "unused"
-	}
-	return "suspected-unused"
+	return shared.VolumeStatus(len(ref.Containers), ref.RefCount)
 }
 
 func sortVolumeReport(report *VolumeReport) {

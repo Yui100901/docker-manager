@@ -35,7 +35,7 @@ func (s *dockerImageTreeService) ImageInspect(ctx context.Context, imageRef stri
 	if err != nil {
 		return image.InspectResponse{}, err
 	}
-	return docker.ConvertDockerType[image.InspectResponse](result)
+	return result.InspectResponse, nil
 }
 
 func (s *dockerImageTreeService) ImageHistory(ctx context.Context, imageRef string) ([]image.HistoryResponseItem, error) {
@@ -43,7 +43,7 @@ func (s *dockerImageTreeService) ImageHistory(ctx context.Context, imageRef stri
 	if err != nil {
 		return nil, err
 	}
-	return docker.ConvertDockerType[[]image.HistoryResponseItem](result.Items)
+	return result.Items, nil
 }
 
 func (s *dockerImageTreeService) ImageList(ctx context.Context) ([]image.Summary, error) {
@@ -51,7 +51,7 @@ func (s *dockerImageTreeService) ImageList(ctx context.Context) ([]image.Summary
 	if err != nil {
 		return nil, err
 	}
-	return docker.ConvertDockerType[[]image.Summary](result.Items)
+	return result.Items, nil
 }
 
 func (s *dockerImageTreeService) ListContainers(ctx context.Context, all bool) ([]container.Summary, error) {
@@ -59,7 +59,7 @@ func (s *dockerImageTreeService) ListContainers(ctx context.Context, all bool) (
 	if err != nil {
 		return nil, err
 	}
-	return docker.ConvertDockerType[[]container.Summary](result.Items)
+	return result.Items, nil
 }
 
 func (s *dockerImageTreeService) InspectContainer(ctx context.Context, id string) (container.InspectResponse, error) {
@@ -67,5 +67,5 @@ func (s *dockerImageTreeService) InspectContainer(ctx context.Context, id string
 	if err != nil {
 		return container.InspectResponse{}, err
 	}
-	return docker.ConvertDockerType[container.InspectResponse](result.Container)
+	return result.Container, nil
 }

@@ -1,12 +1,12 @@
 package pull
 
 import (
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 
+	shared "github.com/Yui100901/docker-manager/sdk/images"
 	digest "github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
@@ -16,16 +16,10 @@ const (
 	maxManifestBlobSize int64 = 16 * 1024 * 1024
 )
 
-var errRegistryResponseTooLarge = errors.New("registry response exceeds size limit")
+var errRegistryResponseTooLarge = shared.ErrResponseTooLarge
 
 func validateDescriptor(descriptor ocispec.Descriptor, subject string) error {
-	if err := descriptor.Digest.Validate(); err != nil {
-		return fmt.Errorf("%s digest 无效: %w", subject, err)
-	}
-	if descriptor.Size < 0 {
-		return fmt.Errorf("%s 大小无效: %d", subject, descriptor.Size)
-	}
-	return nil
+	return shared.ValidateDescriptor(descriptor, subject)
 }
 
 func validateConfigDescriptorWithLimit(descriptor ocispec.Descriptor, limit int64) error {
@@ -84,24 +78,11 @@ func configBlobFileNameWithLimit(descriptor ocispec.Descriptor, limit int64) (st
 }
 
 func verifyBytesDigest(data []byte, expected digest.Digest, subject string) error {
-	if err := expected.Validate(); err != nil {
-		return fmt.Errorf("%s digest 无效: %w", subject, err)
-	}
-	actual := expected.Algorithm().FromBytes(data)
-	if actual != expected {
-		return fmt.Errorf("%s digest 校验失败: 期望 %s，实际 %s", subject, expected, actual)
-	}
-	return nil
+	return shared.VerifyDigest(data, expected, subject)
 }
 
 func verifyDescriptorBytes(data []byte, descriptor ocispec.Descriptor, subject string) error {
-	if err := validateDescriptor(descriptor, subject); err != nil {
-		return err
-	}
-	if int64(len(data)) != descriptor.Size {
-		return fmt.Errorf("%s 大小校验失败: 期望 %d，实际 %d", subject, descriptor.Size, len(data))
-	}
-	return verifyBytesDigest(data, descriptor.Digest, subject)
+	return shared.VerifyDescriptor(data, descriptor, subject)
 }
 
 func writeFileWithinRoot(rootPath, name string, data []byte, perm fs.FileMode) (retErr error) {

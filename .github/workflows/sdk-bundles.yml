@@ -1,0 +1,107 @@
+name: Docker bundle interoperability
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['sdk/v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-media:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: sdk/go.mod
+          cache-dependency-path: |
+            go.sum
+            sdk/go.sum
+      - name: Resolve the public SDK for this revision
+        env:
+          REVIEW_SHA: ${{ github.event.pull_request.head.sha }}
+          REVIEW_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          sdk=github.com/Yui100901/docker-manager/sdk
+          version=$(go list -mod=readonly -m -f '{{.Version}}' "$sdk")
+          # Exercise upstream changes before cutting the next immutable tag.
+          if [[ -n "$REVIEW_SHA" && "$REVIEW_REPO" == "$GITHUB_REPOSITORY" ]] &&
+             ! git diff --quiet "sdk/$version" "$REVIEW_SHA" -- sdk; then
+            version=$(go list -m -f '{{.Version}}' "$sdk@$REVIEW_SHA")
+            go mod edit -require="$sdk@$version"
+            go mod tidy
+          fi
+          echo "TEST_SDK_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build independent historical and current CLI binaries
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/old-cli" 0eab55e3dfd3c168d3c79c78f260f7af1c3c94d4
+          (cd "$RUNNER_TEMP/old-cli" && GOWORK=off go build -mod=readonly -o "$RUNNER_TEMP/dm-historical" .)
+          GOWORK=off go build -mod=readonly -o "$RUNNER_TEMP/dm" .
+      - name: Prepare isolated source and receiving Engines
+        run: |
+          set -euo pipefail
+          inner="unix://$RUNNER_TEMP/receiving/engine.sock"
+          mkdir -m 700 "$RUNNER_TEMP/receiving"
+          docker run -d --privileged --name sdk-receiving -e DOCKER_TLS_CERTDIR= \
+            -v "$RUNNER_TEMP/receiving:/shared" docker:29-dind dockerd --host=unix:///shared/engine.sock
+          for attempt in {1..60}; do
+            if docker exec sdk-receiving chmod 666 /shared/engine.sock 2>/dev/null && docker --host "$inner" info >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker --host "$inner" info >/dev/null
+          docker network create --subnet 10.221.16.0/24 --label sdk.fixture=network sdk-media-net
+          docker volume create --label sdk.fixture=volume sdk-media-vol
+          docker run -d --name sdk-media-app --network sdk-media-net --mount source=sdk-media-vol,destination=/data \
+            -p 127.0.0.1:34567:8080/tcp busybox:1.36.1 sleep 900
+          docker run -d --name sdk-media-side --network sdk-media-net busybox:1.36.1 sleep 900
+          docker exec sdk-media-app sh -c 'echo source-only > /data/source-only'
+          {
+            echo 'DM_BUNDLE_LIVE=1'
+            echo 'DM_BUNDLE_SOURCE=unix:///var/run/docker.sock'
+            echo "DM_BUNDLE_TARGET=$inner"
+            echo "DM_BUNDLE_CLI=$RUNNER_TEMP/dm"
+            echo "DM_BUNDLE_HISTORICAL_CLI=$RUNNER_TEMP/dm-historical"
+          } >> "$GITHUB_ENV"
+      - name: Run the public SDK consumer outside the checkout
+        env:
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          sdk=github.com/Yui100901/docker-manager/sdk
+          version=$TEST_SDK_VERSION
+          go list -mod=readonly -m -json "$sdk" | jq -e --arg v "$version" '.Replace == null and .Version == $v'
+          mkdir "$RUNNER_TEMP/bundle-consumer"
+          cd "$RUNNER_TEMP/bundle-consumer"
+          cp "$GITHUB_WORKSPACE/integration/bundleinterop/bundle_test.go" .
+          go mod init example.test/standalone-bundle-consumer
+          go mod edit -require "$sdk@$version"
+          go mod download "$sdk@$version"
+          go mod tidy
+          go list -mod=readonly -m -json "$sdk" | jq -e --arg v "$version" '.Replace == null and .Version == $v'
+          go test -mod=readonly -race -v -count=1 -timeout=10m .
+      - name: Inspect fixture definitions after a failure
+        if: failure()
+        run: |
+          for endpoint in "$DM_BUNDLE_SOURCE" "$DM_BUNDLE_TARGET"; do
+            if [[ -z "$endpoint" ]]; then continue; fi
+            echo "Engine $endpoint"
+            docker --host "$endpoint" version --format '{{json .Server}}' | jq '{Version,ApiVersion,MinAPIVersion,Os,Arch}'
+            docker --host "$endpoint" network inspect sdk-media-net | jq '.[0] | {Name,Driver,Scope,EnableIPv4,EnableIPv6,IPAM,Internal,Attachable,Ingress,ConfigOnly,ConfigFrom,Options,Labels}'
+            docker --host "$endpoint" volume inspect sdk-media-vol | jq '.[0] | {Name,Driver,Scope,Options,Labels}'
+          done
+      - name: Dispose of fixtures
+        if: always()
+        run: |
+          docker rm -fv sdk-media-app sdk-media-side sdk-receiving || true
+          docker network rm sdk-media-net || true
+          docker volume rm sdk-media-vol || true

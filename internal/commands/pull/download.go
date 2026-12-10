@@ -1,7 +1,6 @@
 package pull
 
 import (
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -16,15 +15,13 @@ import (
 
 	"docker-manager/internal/textfmt"
 
-	"github.com/klauspost/compress/zstd"
+	shared "github.com/Yui100901/docker-manager/sdk/images"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"golang.org/x/sync/errgroup"
 )
 
 const (
-	maxLayerTarBytes     int64  = 512 << 30
-	maxZstdDecoderMemory uint64 = 256 << 20
-	minZstdDecoderMemory uint64 = 8 << 20
+	maxLayerTarBytes int64 = 512 << 30
 )
 
 func (r *PullRunner) downloadLayers(ctx context.Context, info *ImageInfo, manifest *ocispec.Manifest, auth *pullRegistryAuth, opts PullOptions, tempDir string) error {
@@ -155,19 +152,53 @@ func (r *PullRunner) downloadLayer(ctx context.Context, info *ImageInfo, layer o
 	blobPath := filepath.Join(layerDir, "layer.blob")
 	tarPath := filepath.Join(layerDir, "layer.tar")
 
-	if _, err := r.saveRegistryFileWithRetry(ctx, layerURL, nil, nil, info, opts, auth, blobPath, boundedReadLimit(layer.Size, limits.LayerBytes)); err != nil {
+	blob, err := os.OpenFile(blobPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	open := func(ctx context.Context, offset int64) (*http.Response, error) {
+		request := func() (*http.Response, error) {
+			req, err := buildGETRequest(ctx, layerURL, authHeaders(nil, auth), nil)
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("Accept-Encoding", "identity")
+			if offset > 0 {
+				req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+			}
+			return r.httpClient.Client.Do(req)
+		}
+		resp, err := request()
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			origin, err := url.Parse(layerURL)
+			if err != nil || resp.Request == nil || !sameOriginURL(origin, resp.Request.URL) {
+				return resp, nil
+			}
+			challenge := resp.Header.Get("WWW-Authenticate")
+			resp.Body.Close()
+			auth, err = r.resolveRegistryAuth(ctx, challenge, info, opts)
+			if err != nil {
+				return nil, err
+			}
+			resp, err = request()
+			if err != nil {
+				return nil, err
+			}
+		}
+		if opts.ProgressOutput != nil {
+			resp.Body = struct {
+				io.Reader
+				io.Closer
+			}{newDownloadProgressReader(resp.Body, opts.ProgressOutput, downloadProgressLabel(layerURL, blobPath), resp.ContentLength), resp.Body}
+		}
+		return resp, nil
+	}
+	loadErr := shared.DownloadBlob(ctx, layer, blob, open, nil)
+	if err = errors.Join(loadErr, blob.Close()); err != nil {
 		return fmt.Errorf("下载层失败: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := verifyFileDigestWithContext(ctx, blobPath, layer.Digest); err != nil {
-		return fmt.Errorf("校验层 digest 失败: %w", err)
-	}
-	if fileInfo, err := os.Stat(blobPath); err != nil {
-		return err
-	} else if fileInfo.Size() != layer.Size {
-		return fmt.Errorf("镜像层大小校验失败: 期望 %d，实际 %d", layer.Size, fileInfo.Size())
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -214,7 +245,7 @@ func materializeLayerTarWithBudget(ctx context.Context, blobPath, tarPath, media
 		return materializedLayer{}, fmt.Errorf("读取层文件失败: %w", err)
 	}
 	if isGzip || isGzipLayerMediaType(mediaType) {
-		written, err := decompressGzipFileWithBudget(ctx, blobPath, tarPath, expandedLimit, budget)
+		written, err := decompressLayerWithBudget(ctx, blobPath, tarPath, "application/vnd.oci.image.layer.v1.tar+gzip", expandedLimit, budget)
 		if err != nil {
 			return materializedLayer{}, fmt.Errorf("解压失败: %w", err)
 		}
@@ -226,7 +257,7 @@ func materializeLayerTarWithBudget(ctx context.Context, blobPath, tarPath, media
 		return materializedLayer{expandedBytes: written}, nil
 	}
 	if isZstd || isZstdLayerMediaType(mediaType) {
-		written, err := decompressZstdFileWithBudget(ctx, blobPath, tarPath, expandedLimit, budget)
+		written, err := decompressLayerWithBudget(ctx, blobPath, tarPath, "application/vnd.oci.image.layer.v1.tar+zstd", expandedLimit, budget)
 		if err != nil {
 			return materializedLayer{}, fmt.Errorf("解压失败: %w", err)
 		}
@@ -303,63 +334,18 @@ func fileHasZstdHeader(path string) (bool, error) {
 	return n == 4 && header == [4]byte{0x28, 0xb5, 0x2f, 0xfd}, nil
 }
 
-func decompressGzipFileWithBudget(ctx context.Context, srcPath, dstPath string, expandedLimit int64, budget *pullResourceBudget) (int64, error) {
+func decompressLayerWithBudget(ctx context.Context, srcPath, dstPath, mediaType string, expandedLimit int64, budget *pullResourceBudget) (int64, error) {
 	src, err := os.Open(srcPath)
 	if err != nil {
 		return 0, err
 	}
-	defer func() {
-		if cerr := src.Close(); cerr != nil {
-			log.Printf("警告: 关闭文件 %s 失败: %v", srcPath, cerr)
-		}
-	}()
-	gzr, err := gzip.NewReader(src)
+	defer src.Close()
+	reader, err := shared.LayerReader(src, mediaType, expandedLimit)
 	if err != nil {
 		return 0, err
 	}
-	defer func() {
-		if cerr := gzr.Close(); cerr != nil {
-			log.Printf("警告: 关闭 gzip reader %s 失败: %v", srcPath, cerr)
-		}
-	}()
-
-	return writeExpandedLayerWithBudget(ctx, dstPath, gzr, expandedLimit, budget)
-}
-
-func decompressZstdFileWithBudget(ctx context.Context, srcPath, dstPath string, expandedLimit int64, budget *pullResourceBudget) (int64, error) {
-	src, err := os.Open(srcPath)
-	if err != nil {
-		return 0, err
-	}
-	defer func() {
-		if cerr := src.Close(); cerr != nil {
-			log.Printf("警告: 关闭文件 %s 失败: %v", srcPath, cerr)
-		}
-	}()
-	zr, err := zstd.NewReader(src,
-		zstd.WithDecoderMaxMemory(zstdDecoderMemoryLimit(expandedLimit)),
-		zstd.WithDecoderConcurrency(1),
-	)
-	if err != nil {
-		return 0, err
-	}
-	defer zr.Close()
-
-	return writeExpandedLayerWithBudget(ctx, dstPath, zr, expandedLimit, budget)
-}
-
-func zstdDecoderMemoryLimit(expandedLimit int64) uint64 {
-	if expandedLimit <= 0 {
-		return minZstdDecoderMemory
-	}
-	limit := uint64(expandedLimit)
-	if limit < minZstdDecoderMemory {
-		return minZstdDecoderMemory
-	}
-	if limit > maxZstdDecoderMemory {
-		return maxZstdDecoderMemory
-	}
-	return limit
+	defer reader.Close()
+	return writeExpandedLayerWithBudget(ctx, dstPath, reader, expandedLimit, budget)
 }
 
 func writeExpandedLayerWithBudget(ctx context.Context, dstPath string, src io.Reader, expandedLimit int64, budget *pullResourceBudget) (written int64, resultErr error) {
@@ -442,114 +428,6 @@ type httpStatusError struct {
 
 func (e *httpStatusError) Error() string {
 	return fmt.Sprintf("HTTP %d %s", e.StatusCode, e.Status)
-}
-
-func (r *PullRunner) saveRegistryFileWithRetry(ctx context.Context, rawURL string, headers map[string]string, query map[string]string, info *ImageInfo, opts PullOptions, auth *pullRegistryAuth, outputPath string, maxBytes int64) (*pullRegistryAuth, error) {
-	if maxBytes <= 0 {
-		maxBytes = effectivePullResourceLimits(opts.Limits).LayerBytes
-	}
-	var lastErr error
-	currentAuth := auth
-	backoff := initialBackoff
-	for i := 0; i < maxHTTPRetries; i++ {
-		if err := ctx.Err(); err != nil {
-			_ = removePartialDownload(outputPath)
-			return currentAuth, err
-		}
-		nextAuth, err := r.saveRegistryFileOnce(ctx, rawURL, headers, query, info, opts, currentAuth, outputPath, maxBytes)
-		if err == nil {
-			return nextAuth, nil
-		}
-		currentAuth = nextAuth
-		_ = removePartialDownload(outputPath)
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errRegistryResponseTooLarge) {
-			return currentAuth, err
-		}
-		lastErr = err
-		log.Printf("保存 %s 到 %s 失败（尝试 %d/%d）: %v，稍后重试...", rawURL, outputPath, i+1, maxHTTPRetries, err)
-		if err := sleepWithContext(ctx, backoff); err != nil {
-			_ = removePartialDownload(outputPath)
-			return currentAuth, err
-		}
-		backoff *= 2
-	}
-	return currentAuth, lastErr
-}
-
-func (r *PullRunner) saveRegistryFileOnce(ctx context.Context, rawURL string, headers map[string]string, query map[string]string, info *ImageInfo, opts PullOptions, auth *pullRegistryAuth, outputPath string, maxBytes int64) (*pullRegistryAuth, error) {
-	err := r.httpSaveToFileWithStatusLimit(ctx, rawURL, authHeaders(headers, auth), query, outputPath, opts.ProgressOutput, maxBytes)
-	if err == nil {
-		return auth, nil
-	}
-	statusErr, ok := err.(*httpStatusError)
-	if !ok || statusErr.StatusCode != http.StatusUnauthorized {
-		return auth, err
-	}
-	nextAuth, err := r.resolveRegistryAuth(ctx, statusErr.Header.Get("WWW-Authenticate"), info, opts)
-	if err != nil {
-		return auth, err
-	}
-	err = r.httpSaveToFileWithStatusLimit(ctx, rawURL, authHeaders(headers, nextAuth), query, outputPath, opts.ProgressOutput, maxBytes)
-	return nextAuth, err
-}
-
-func (r *PullRunner) httpSaveToFileWithStatusLimit(ctx context.Context, rawURL string, headers map[string]string, query map[string]string, outputPath string, progressOutput io.Writer, maxBytes int64) error {
-	if maxBytes <= 0 {
-		maxBytes = defaultMaxLayerBytes
-	}
-	req, err := buildGETRequest(ctx, rawURL, headers, query)
-	if err != nil {
-		return err
-	}
-	resp, err := r.httpClient.Client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if cerr := resp.Body.Close(); cerr != nil {
-			log.Printf("警告: 关闭 HTTP response body 失败: %v", cerr)
-		}
-	}()
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return &httpStatusError{StatusCode: resp.StatusCode, Status: resp.Status, Header: resp.Header.Clone()}
-	}
-	if maxBytes > 0 && resp.ContentLength > maxBytes {
-		return fmt.Errorf("%w: 最大 %d 字节", errRegistryResponseTooLarge, maxBytes)
-	}
-	if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
-		return err
-	}
-
-	partPath := partialDownloadPath(outputPath)
-	file, err := os.Create(partPath)
-	if err != nil {
-		return err
-	}
-	var responseReader io.Reader = resp.Body
-	if maxBytes > 0 {
-		responseReader = io.LimitReader(resp.Body, maxBytes+1)
-	}
-	reader := newDownloadProgressReader(responseReader, progressOutput, downloadProgressLabel(rawURL, outputPath), resp.ContentLength)
-	written, copyErr := io.Copy(file, reader)
-	closeErr := file.Close()
-	if copyErr != nil {
-		_ = os.Remove(partPath)
-		return copyErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(partPath)
-		return closeErr
-	}
-	if maxBytes > 0 && written > maxBytes {
-		_ = os.Remove(partPath)
-		return fmt.Errorf("%w: 最大 %d 字节", errRegistryResponseTooLarge, maxBytes)
-	}
-	if err := ctx.Err(); err != nil {
-		_ = os.Remove(partPath)
-		return err
-	}
-	_ = os.Remove(outputPath)
-	return os.Rename(partPath, outputPath)
 }
 
 type downloadProgressReader struct {
@@ -649,10 +527,6 @@ func sleepWithContext(ctx context.Context, duration time.Duration) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-func removePartialDownload(outputPath string) error {
-	return os.Remove(partialDownloadPath(outputPath))
 }
 
 func partialDownloadPath(outputPath string) string {

@@ -1,0 +1,75 @@
+name: Image SDK registry and Engine
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline-transfer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        store: [classic, containerd]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: sdk/go.mod
+          cache-dependency-path: sdk/go.sum
+      - name: Exercise registry and stream error paths
+        working-directory: sdk
+        env:
+          GOWORK: 'off'
+        run: go test -race -count=1 ./images
+      - name: Seed a private Registry and start an independent Engine
+        shell: bash
+        env:
+          IMAGE_STORE: ${{ matrix.store }}
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/registry-test"
+          mkdir -p "$fixture"/{auth,context}
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          docker run --rm --entrypoint htpasswd httpd:2 -Bbn sdk "$password" > "$fixture/auth/htpasswd"
+          docker network create sdk-image-test
+          docker run -d --name sdk-private-registry --network sdk-image-test --network-alias sdk-registry -p 127.0.0.1:5000:5000 -v "$fixture/auth:/auth:ro" -e REGISTRY_AUTH=htpasswd -e REGISTRY_AUTH_HTPASSWD_REALM=sdk -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd registry:2
+          curl --retry 15 --retry-delay 1 --retry-connrefused -fsS --user "sdk:$password" http://127.0.0.1:5000/v2/
+          printf '%s' "$password" | docker login --username sdk --password-stdin 127.0.0.1:5000
+          printf 'SDK archive fixture\n' > "$fixture/context/hello.txt"
+          printf 'FROM scratch\nCOPY hello.txt /hello.txt\n' > "$fixture/context/Dockerfile"
+          docker build --platform linux/amd64 --provenance=false -t 127.0.0.1:5000/sdk/source:test "$fixture/context"
+          docker push 127.0.0.1:5000/sdk/source:test
+          socket="$fixture/isolated.sock"
+          if [[ "$IMAGE_STORE" == "containerd" ]]; then
+            printf '{"features":{"containerd-snapshotter":true}}' > "$fixture/engine.json"
+          else
+            printf '{"features":{"containerd-snapshotter":false},"storage-driver":"vfs"}' > "$fixture/engine.json"
+          fi
+          docker run -d --privileged --name sdk-independent-engine --network sdk-image-test \
+            -v "$fixture:/fixture" -e DOCKER_TLS_CERTDIR= docker:29-dind \
+            dockerd --config-file /fixture/engine.json --host unix:///fixture/isolated.sock \
+            --bridge=none --iptables=false --ip-masq=false --insecure-registry sdk-registry:5000
+          for _ in {1..40}; do
+            if docker exec sdk-independent-engine test -S /fixture/isolated.sock; then
+              docker exec sdk-independent-engine chown "$(id -u):$(id -g)" /fixture/isolated.sock
+              if docker --host "unix://$socket" info >/dev/null 2>&1; then break; fi
+            fi
+            sleep 1
+          done
+          docker --host "unix://$socket" info >/dev/null || { docker logs sdk-independent-engine; exit 1; }
+          curl -fsS --max-time 10 --user "sdk:$password" http://127.0.0.1:5000/v2/
+          {
+            echo "DM_TEST_IMAGE_REGISTRY=http://127.0.0.1:5000"
+            echo "DM_TEST_IMAGE_ENGINE=unix://$socket"
+            echo 'DM_TEST_IMAGE_PUSH_HOST=sdk-registry:5000'
+            echo 'DM_TEST_IMAGE_USER=sdk'
+            echo "DM_TEST_IMAGE_PASSWORD=$password"
+          } >> "$GITHUB_ENV"
+      - name: Verify archive identity, isolated Engine history and private Registry push
+        working-directory: sdk
+        env:
+          GOWORK: 'off'
+        run: go test -count=1 -v -run '^TestRegistryArchiveIsolatedEngine$' ./images

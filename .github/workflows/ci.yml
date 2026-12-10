@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  STATICCHECK_VERSION: v0.8.1
+  STATICCHECK_VERSION: v0.8.2
   GOVULNCHECK_VERSION: v1.7.0
   GOSEC_VERSION: v2.28.0
 
@@ -40,7 +40,6 @@ jobs:
             -package internal/appconfig=85 \
             -package internal/dockerconfig=90 \
             -package internal/registryauth=85 \
-            -package internal/runconfig=90 \
             -package internal/targets=95 \
             -package internal/docker=65 \
             -package internal/completion=85
@@ -66,16 +65,13 @@ jobs:
   security-static:
     name: Race and security/static analysis
     runs-on: ubuntu-latest
-    env:
-      # Keep analysis binaries in an explicit, runner-local directory.  The
-      # default GOPATH/bin is not guaranteed to be on PATH on GitHub-hosted
-      # runners (which previously made govulncheck fail with exit 127).
-      ANALYSIS_BIN: ${{ runner.temp }}/go-bin
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          # Scan with a patched standard library. The test matrix also checks the module minimum.
+          go-version: stable
+          check-latest: true
           cache: true
           cache-dependency-path: go.sum
       - name: Race detector
@@ -87,6 +83,8 @@ jobs:
           : > gosec-report.txt
       - name: Install analysis tools
         if: always()
+        env:
+          ANALYSIS_BIN: ${{ runner.temp }}/go-bin
         run: |
           set -euo pipefail
           mkdir -p "$ANALYSIS_BIN"
