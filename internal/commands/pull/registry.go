@@ -5,16 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Yui100901/MyGo/struct_utils"
-	"github.com/distribution/reference"
-	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
 	"strings"
 
+	"github.com/Yui100901/MyGo/struct_utils"
+	shared "github.com/Yui100901/docker-manager/sdk/images"
+	"github.com/distribution/reference"
 	digest "github.com/opencontainers/go-digest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
 type registryPingStatus string
@@ -173,20 +174,9 @@ func getReference(info *ImageInfo) string {
 
 func (r *PullRunner) handleOCIIndex(ctx context.Context, info *ImageInfo, index *ocispec.Index, auth *pullRegistryAuth, opts PullOptions) (*ocispec.Manifest, *pullRegistryAuth, error) {
 	log.Println("[+] 检测到多架构镜像索引")
-	var selected *ocispec.Descriptor
-
-	for i := range index.Manifests {
-		m := &index.Manifests[i]
-		if m.Platform != nil &&
-			m.Platform.OS == r.platform.targetOS &&
-			m.Platform.Architecture == r.platform.targetArch {
-			selected = m
-			break
-		}
-	}
-
-	if selected == nil {
-		return nil, auth, fmt.Errorf("未找到匹配的平台: %s/%s", r.platform.targetOS, r.platform.targetArch)
+	selected, err := shared.SelectPlatform(index, ocispec.Platform{OS: r.platform.targetOS, Architecture: r.platform.targetArch})
+	if err != nil {
+		return nil, auth, err
 	}
 	limits := effectivePullResourceLimits(opts.Limits)
 	if err := validateManifestDescriptorWithLimit(*selected, limits.ManifestBytes); err != nil {

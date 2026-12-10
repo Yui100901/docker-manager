@@ -614,7 +614,7 @@ read_manifest() {
         [[ "${index_text}" =~ ^(0|[1-9][0-9]*)$ ]] || die "invalid completion manifest index: ${key}"
         local index=$((10#${index_text}))
         [ "${index}" -lt 64 ] || die "too many completion manifest entries"
-        M_COMPLETION_FILE[${index}]=${value}
+        M_COMPLETION_FILE[index]=${value}
         ;;
     esac
   done <"${path}"

@@ -3,7 +3,7 @@ module example.org/dm-sdk-consumer
 go 1.27.0
 
 require (
-	github.com/Yui100901/docker-manager/sdk v0.2.0
+	github.com/Yui100901/docker-manager/sdk v0.3.0
 	github.com/moby/moby/api v1.55.0
 )
 

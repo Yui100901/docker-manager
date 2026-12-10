@@ -7,10 +7,6 @@ import (
 
 type logDriverAvailability = shared.DriverAvailability
 
-func inspectLogDriver(i container.InspectResponse) string { return shared.InspectLogDriver(i) }
 func containerLogDriverAvailability(i container.InspectResponse) logDriverAvailability {
 	return shared.LogAvailability(i)
-}
-func logDriverAvailabilityForDriver(d string) logDriverAvailability {
-	return shared.DriverReadability(d)
 }

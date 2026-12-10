@@ -92,10 +92,6 @@ func groupNetworkReportByContainer(report *NetworkReport) {
 	}
 }
 
-func normalizeHostIP(ip any) string {
-	return shared.NormalizeHostIP(ip)
-}
-
 func formatNetworkValue(value any) string {
 	return shared.FormatNetworkValue(value)
 }
@@ -113,13 +109,4 @@ func cloneNetworkValueMap[T any](values map[string]T) map[string]string {
 
 func isPublicHostIP(ip string) bool {
 	return shared.IsPublicHostIP(ip)
-}
-
-func appendUnique(items []string, item string) []string {
-	for _, existing := range items {
-		if existing == item {
-			return items
-		}
-	}
-	return append(items, item)
 }

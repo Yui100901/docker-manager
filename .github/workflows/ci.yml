@@ -69,7 +69,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          # Scan with a patched standard library. The test matrix also checks the module minimum.
+          go-version: stable
+          check-latest: true
           cache: true
           cache-dependency-path: go.sum
       - name: Race detector

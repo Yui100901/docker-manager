@@ -11,6 +11,8 @@ records, a context, and the redaction policy for the result.
 - `engine` constructs a client for one selected Docker endpoint, including caller-supplied dialers and TLS. Inventory reads container, image, volume and network metadata.
 - `diagnostics` collects health, port bindings, log evidence, registry and volume findings. Reports carry partial failures. Reading a volume's contents through a helper container is an explicit probe.
 
+- `images` resolves exact registry platforms, verifies layer digests, resumes downloads and streams archives to an explicitly selected Engine. Batch transfer records each image separately, including the target identity.
+
 The [standalone example](../examples/sdk-consumer) reads a pair of inspect
 records, exports a redacted configuration, and compares the two records. In
 that example directory run `GOWORK=off go run .` to use the bundled fixture,
