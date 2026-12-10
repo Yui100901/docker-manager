@@ -1,4 +1,4 @@
-package backup
+package bundle
 
 import (
 	"bytes"
@@ -135,7 +135,7 @@ func recoverInterruptedSplitArchive(ctx context.Context, basePath string) error 
 	if err != nil {
 		return err
 	}
-	if _, err := os.Lstat(backupPartsManifestPath(basePath)); os.IsNotExist(err) {
+	if _, err := os.Lstat(PartsManifestPath(basePath)); os.IsNotExist(err) {
 		for _, partPath := range recovered.parts {
 			if err := os.Remove(partPath); err != nil {
 				return fmt.Errorf("remove interrupted split backup part %s: %w", partPath, err)
@@ -232,7 +232,7 @@ func inspectRecoveredSplitTransaction(ctx context.Context, basePath string, mark
 		return recoveredSplitTransaction{}, err
 	}
 	if len(entries) > maxBackupArchivePartCount+2 {
-		return recoveredSplitTransaction{}, fmt.Errorf("interrupted split backup staging exceeds the %d-entry limit", maxBackupArchivePartCount+2)
+		return recoveredSplitTransaction{}, mediaErrorf(ErrLimit, "interrupted split backup staging exceeds the %d-entry limit", maxBackupArchivePartCount+2)
 	}
 	recovered := recoveredSplitTransaction{stagingDir: stagingDir}
 	for _, entry := range entries {
@@ -259,7 +259,7 @@ func inspectRecoveredSplitTransaction(ctx context.Context, basePath string, mark
 			return recoveredSplitTransaction{}, fmt.Errorf("interrupted split backup staging contains an unexpected file: %s", path)
 		}
 		recovered.payload = append(recovered.payload, path)
-		finalPath := splitPartPath(basePath, index)
+		finalPath := PartPath(basePath, index)
 		finalInfo, err := os.Lstat(finalPath)
 		if os.IsNotExist(err) {
 			continue
@@ -286,7 +286,7 @@ func splitPartIndexForName(basePath, name string) (int, bool) {
 		return 0, false
 	}
 	index, err := strconv.Atoi(suffix)
-	if err != nil || index <= 0 || index > maxBackupArchivePartCount || filepath.Base(splitPartPath(basePath, index)) != name {
+	if err != nil || index <= 0 || index > maxBackupArchivePartCount || filepath.Base(PartPath(basePath, index)) != name {
 		return 0, false
 	}
 	return index, true
@@ -332,7 +332,7 @@ func removeSplitStagingPayload(ctx context.Context, stagingDir string) error {
 		return err
 	}
 	if len(entries) > maxBackupArchivePartCount+2 {
-		return fmt.Errorf("split backup staging exceeds the %d-entry limit", maxBackupArchivePartCount+2)
+		return mediaErrorf(ErrLimit, "split backup staging exceeds the %d-entry limit", maxBackupArchivePartCount+2)
 	}
 	for _, entry := range entries {
 		if err := checkBackupContext(ctx); err != nil {
@@ -369,7 +369,7 @@ func removeSplitStagingMarker(stagingDir string) error {
 }
 
 func rejectExistingBackupSplitArtifacts(basePath string) error {
-	for _, path := range []string{backupPartsManifestPath(basePath), backupSplitTransactionPath(basePath)} {
+	for _, path := range []string{PartsManifestPath(basePath), backupSplitTransactionPath(basePath)} {
 		if _, err := os.Lstat(path); err == nil {
 			return fmt.Errorf("backup artifact already exists: %s", path)
 		} else if !os.IsNotExist(err) {

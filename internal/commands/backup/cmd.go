@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -133,7 +134,7 @@ func NewRestoreCommandWithDefaults(defaults func() RestoreCommandDefaults) *cobr
 						report, err := buildRestorePlanReportFromPrepared(
 							cmd.Context(),
 							prepared,
-							checksumPlanText(runOpts.SkipChecksum, filepath.Join(prepared.dir, backupChecksumName)),
+							checksumStatus(runOpts.SkipChecksum, filepath.Join(prepared.dir, backupChecksumName)),
 							runOpts,
 						)
 						if err != nil {
@@ -199,12 +200,25 @@ func NewRestoreCommandWithDefaults(defaults func() RestoreCommandDefaults) *cobr
 						return fmt.Errorf("审计授权失败，未执行恢复: %w", err)
 					}
 				}
-				printRestoreDockerTarget(cmd.OutOrStdout())
+				if runOpts.Format == rpt.FormatText {
+					printRestoreDockerTarget(cmd.OutOrStdout())
+				} else {
+					// Keep Docker image load progress out of structured stdout.
+					runOpts.Output = cmd.ErrOrStderr()
+				}
 				for _, prepared := range preparedBackups {
-					if err := executePreparedRestore(cmd.Context(), prepared, runOpts); err != nil {
-						return fmt.Errorf("恢复失败: %w", err)
+					receipt, applyErr := applyPrepared(cmd.Context(), prepared, runOpts)
+					if runOpts.Format != rpt.FormatText {
+						if err := rpt.Print(cmd.OutOrStdout(), runOpts.Format, receipt, nil); err != nil {
+							return errors.Join(err, applyErr)
+						}
 					}
-					fmt.Fprintf(cmd.OutOrStdout(), "恢复完成: %s\n", prepared.source)
+					if applyErr != nil {
+						return fmt.Errorf("恢复失败: %w", applyErr)
+					}
+					if runOpts.Format == rpt.FormatText {
+						fmt.Fprintf(cmd.OutOrStdout(), "恢复完成: %s\n", prepared.source)
+					}
 				}
 				return nil
 			}

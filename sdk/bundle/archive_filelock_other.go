@@ -1,6 +1,6 @@
 //go:build !windows && !darwin && !dragonfly && !freebsd && !linux && !netbsd && !openbsd && !solaris
 
-package backup
+package bundle
 
 import (
 	"fmt"

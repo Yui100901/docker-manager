@@ -1,4 +1,4 @@
-package backup
+package restore
 
 import (
 	"fmt"
@@ -37,7 +37,7 @@ var (
 	}
 )
 
-func unsafeRestoreHostConfig(inspect container.InspectResponse) []string {
+func UnsafeHostConfig(inspect container.InspectResponse) []string {
 	host := inspect.HostConfig
 	if host == nil {
 		return nil

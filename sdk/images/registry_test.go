@@ -249,7 +249,7 @@ func TestNoRegistryCredentialAtBlobRedirect(t *testing.T) {
 			t.Error("missing registry credential")
 		}
 		if strings.HasSuffix(r.URL.Path, f.layer.Digest.String()) {
-			http.Redirect(w, r, target.URL, 307)
+			http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
 			return
 		}
 		f.serve(w, r)
@@ -342,7 +342,9 @@ func TestRedirectedChallengeNeverReachesCredentialProvider(t *testing.T) {
 		w.WriteHeader(401)
 	}))
 	defer target.Close()
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target.URL, 307) }))
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
 	defer origin.Close()
 	r := Registry{BaseURL: origin.URL, Authorize: func(context.Context, string) (string, error) { t.Error("unexpected foreign challenge"); return "", nil }}
 	_, err := r.Catalog(t.Context(), 1, "")

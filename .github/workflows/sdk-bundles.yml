@@ -1,0 +1,79 @@
+name: Docker bundle interoperability
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['sdk/v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-media:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: sdk/go.mod
+          cache-dependency-path: |
+            go.sum
+            sdk/go.sum
+      - name: Build independent historical and current CLI binaries
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/old-cli" 0eab55e3dfd3c168d3c79c78f260f7af1c3c94d4
+          (cd "$RUNNER_TEMP/old-cli" && GOWORK=off go build -mod=readonly -o "$RUNNER_TEMP/dm-historical" .)
+          GOWORK=off go build -mod=readonly -o "$RUNNER_TEMP/dm" .
+      - name: Prepare isolated source and receiving Engines
+        run: |
+          set -euo pipefail
+          inner="unix://$RUNNER_TEMP/receiving/engine.sock"
+          mkdir -m 700 "$RUNNER_TEMP/receiving"
+          docker run -d --privileged --name sdk-receiving -e DOCKER_TLS_CERTDIR= \
+            -v "$RUNNER_TEMP/receiving:/shared" docker:29-dind dockerd --host=unix:///shared/engine.sock
+          for attempt in {1..60}; do
+            if docker exec sdk-receiving chmod 666 /shared/engine.sock 2>/dev/null && docker --host "$inner" info >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker --host "$inner" info >/dev/null
+          docker network create --subnet 10.221.16.0/24 --label sdk.fixture=network sdk-media-net
+          docker volume create --label sdk.fixture=volume sdk-media-vol
+          docker run -d --name sdk-media-app --network sdk-media-net --mount source=sdk-media-vol,destination=/data \
+            -p 127.0.0.1:34567:8080/tcp busybox:1.36.1 sleep 900
+          docker run -d --name sdk-media-side --network sdk-media-net busybox:1.36.1 sleep 900
+          docker exec sdk-media-app sh -c 'echo source-only > /data/source-only'
+          {
+            echo 'DM_BUNDLE_LIVE=1'
+            echo 'DM_BUNDLE_SOURCE=unix:///var/run/docker.sock'
+            echo "DM_BUNDLE_TARGET=$inner"
+            echo "DM_BUNDLE_CLI=$RUNNER_TEMP/dm"
+            echo "DM_BUNDLE_HISTORICAL_CLI=$RUNNER_TEMP/dm-historical"
+          } >> "$GITHUB_ENV"
+      - name: Run the public SDK consumer outside the checkout
+        env:
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          sdk=github.com/Yui100901/docker-manager/sdk
+          version=$(go list -mod=readonly -m -json "$sdk" | jq -er 'select(.Replace == null) | .Version | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))')
+          mkdir "$RUNNER_TEMP/bundle-consumer"
+          cd "$RUNNER_TEMP/bundle-consumer"
+          cp "$GITHUB_WORKSPACE/integration/bundleinterop/bundle_test.go" .
+          go mod init example.test/standalone-bundle-consumer
+          go mod edit -require "$sdk@$version"
+          go mod download "$sdk@$version"
+          go mod tidy
+          go list -mod=readonly -m -json "$sdk" | jq -e --arg v "$version" '.Replace == null and .Version == $v'
+          go test -mod=readonly -race -v -count=1 -timeout=10m .
+      - name: Dispose of fixtures
+        if: always()
+        run: |
+          docker rm -fv sdk-media-app sdk-media-side sdk-receiving || true
+          docker network rm sdk-media-net || true
+          docker volume rm sdk-media-vol || true

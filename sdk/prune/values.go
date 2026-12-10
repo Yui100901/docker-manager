@@ -61,10 +61,3 @@ func addPositiveSize(total *uint64, size int64) {
 		*total += uint64(size)
 	}
 }
-
-func uint64FromInt64(size int64) uint64 {
-	if size <= 0 {
-		return 0
-	}
-	return uint64(size)
-}

@@ -8,6 +8,7 @@ import (
 	"docker-manager/internal/commandflags"
 	"docker-manager/internal/report"
 
+	"github.com/Yui100901/docker-manager/sdk/bundle"
 	"github.com/spf13/cobra"
 )
 
@@ -17,14 +18,7 @@ var (
 	buildDate = "unknown"
 )
 
-type VersionInfo struct {
-	Version   string `json:"version"`
-	Commit    string `json:"commit"`
-	BuildDate string `json:"build_date"`
-	GoVersion string `json:"go_version"`
-	GOOS      string `json:"goos"`
-	GOARCH    string `json:"goarch"`
-}
+type VersionInfo = bundle.Tool
 
 func NewCommand() *cobra.Command {
 	opts := commandflags.FormatOptions{}

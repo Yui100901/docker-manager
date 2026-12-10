@@ -6,7 +6,6 @@ import (
 	"crypto/ed25519"
 	cryptorand "crypto/rand"
 	"crypto/x509"
-	"docker-manager/internal/docker"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -18,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"docker-manager/internal/docker"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
@@ -1347,6 +1348,7 @@ func TestRestoreBackupReplaceCreatesAndStartsContainer(t *testing.T) {
 
 	fake := &fakeBackupDockerService{
 		containerExists: true,
+		inspect:         container.InspectResponse{ID: "old-id", Name: "/demo", State: &container.State{}},
 		network:         network.Inspect{Network: network.Network{Name: "demo_net"}},
 		volume:          volume.Volume{Name: "demo_data"},
 	}
@@ -1366,7 +1368,7 @@ func TestRestoreBackupReplaceCreatesAndStartsContainer(t *testing.T) {
 		"create-network:demo_net",
 		"create-volume:demo_data",
 		"container-exists:demo",
-		"remove-container:demo",
+		"remove-container:old-id",
 		"start-container:restored-id",
 		"rename-container:restored-id:demo",
 	}

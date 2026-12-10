@@ -17,6 +17,9 @@ records, a context, and the redaction policy for the result.
 
 - `prune` previews resource identities, references and protection decisions before deletion. Use `PreviewScope`, narrow the returned plan with `Select`, then use `Apply` on the original Engine after confirmation. The receipt distinguishes deleted, refused, failed and unknown outcomes.
 
+- [`bundle`](bundle/README.md) captures one or more containers, opens historical archives and verifies signed, encrypted or split media. Docker volumes are stored as metadata.
+- `restore` previews conflicts and resource mappings, applies a reviewed plan to its original daemon and records per-step identities for reconciliation after interruption.
+
 The [standalone example](../examples/sdk-consumer) reads a pair of inspect
 records, exports a redacted configuration, and compares the two records. In
 that example directory run `GOWORK=off go run .` to use the bundled fixture,
