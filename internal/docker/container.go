@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/Yui100901/docker-manager/sdk/rerun"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/api/types/volume"
@@ -161,42 +162,13 @@ func (cm *ContainerManager) RenameContext(ctx context.Context, containerID, newN
 }
 
 func (cm *ContainerManager) CreateFromInspectContext(ctx context.Context, inspect container.InspectResponse, name string) (string, error) {
-	resp, err := cm.CreateContext(ctx, inspect.Config, inspect.HostConfig, cm.buildNetworkingConfigContext(ctx, inspect), nil, name)
-	return resp.ID, err
+	ctx, cancel := contextWithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	return rerun.NewEngine(cm.cli).CreateFromInspectContext(ctx, inspect, name)
 }
 
-func (cm *ContainerManager) WaitReadyContext(ctx context.Context, containerID string, requireHealthy bool) error {
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		inspect, err := cm.InspectContext(ctx, containerID)
-		if err != nil {
-			return err
-		}
-		if inspect.State == nil || !inspect.State.Running {
-			status := "unknown"
-			if inspect.State != nil {
-				status = string(inspect.State.Status)
-			}
-			return fmt.Errorf("container is not running after start (status=%s)", status)
-		}
-		if !requireHealthy {
-			return nil
-		}
-		if inspect.State.Health != nil {
-			switch inspect.State.Health.Status {
-			case container.Healthy:
-				return nil
-			case container.Unhealthy:
-				return fmt.Errorf("container healthcheck reported unhealthy")
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for container readiness: %w", ctx.Err())
-		case <-ticker.C:
-		}
-	}
+func (cm *ContainerManager) WaitReadyContext(ctx context.Context, id string, requireHealthy bool) error {
+	return rerun.NewEngine(cm.cli).WaitReadyContext(ctx, id, requireHealthy)
 }
 
 func (cm *ContainerManager) buildNetworkingConfigContext(ctx context.Context, inspect container.InspectResponse) *network.NetworkingConfig {
@@ -280,4 +252,9 @@ func (cm *ContainerManager) RecreateContainerContext(ctx context.Context, contai
 	}
 
 	return resp.ID, nil
+}
+
+// DaemonID identifies the selected Docker daemon across reconnects.
+func (cm *ContainerManager) DaemonID(ctx context.Context) (string, error) {
+	return rerun.NewEngine(cm.cli).DaemonID(ctx)
 }

@@ -13,6 +13,8 @@ records, a context, and the redaction policy for the result.
 
 - `images` resolves exact registry platforms, verifies layer digests, resumes downloads and streams archives to an explicitly selected Engine. Batch transfer records each image separately, including the target identity.
 
+- `rerun` previews container replacements, preserves the running or stopped state and records each step. Use the receipt and the same daemon to reconcile an interrupted request or roll back a replacement.
+
 The [standalone example](../examples/sdk-consumer) reads a pair of inspect
 records, exports a redacted configuration, and compares the two records. In
 that example directory run `GOWORK=off go run .` to use the bundled fixture,
