@@ -71,6 +71,16 @@ jobs:
           go mod tidy
           go list -mod=readonly -m -json "$sdk" | jq -e --arg v "$version" '.Replace == null and .Version == $v'
           go test -mod=readonly -race -v -count=1 -timeout=10m .
+      - name: Inspect fixture definitions after a failure
+        if: failure()
+        run: |
+          for endpoint in "$DM_BUNDLE_SOURCE" "$DM_BUNDLE_TARGET"; do
+            if [[ -z "$endpoint" ]]; then continue; fi
+            echo "Engine $endpoint"
+            docker --host "$endpoint" version --format '{{json .Server}}' | jq '{Version,ApiVersion,MinAPIVersion,Os,Arch}'
+            docker --host "$endpoint" network inspect sdk-media-net | jq '.[0] | {Name,Driver,Scope,EnableIPv4,EnableIPv6,IPAM,Internal,Attachable,Ingress,ConfigOnly,ConfigFrom,Options,Labels}'
+            docker --host "$endpoint" volume inspect sdk-media-vol | jq '.[0] | {Name,Driver,Scope,Options,Labels}'
+          done
       - name: Dispose of fixtures
         if: always()
         run: |
