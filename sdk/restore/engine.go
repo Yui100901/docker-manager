@@ -131,19 +131,35 @@ func (s *MobyEngine) CreateNetwork(ctx context.Context, inspect network.Inspect)
 	if inspect.ConfigFrom.Network != "" {
 		createOptions.ConfigFrom = inspect.ConfigFrom.Network
 	}
-	if _, err := s.cli.NetworkCreate(ctx, inspect.Name, createOptions); err != nil {
+	created, err := s.cli.NetworkCreate(ctx, inspect.Name, createOptions)
+	if err != nil {
 		return err
 	}
 	verifyCtx, cancel := context.WithTimeout(ctx, restoreResourceVerifyTimeout)
 	defer cancel()
-	return waitForRestoredResource(
+	var differences []string
+	err = waitForRestoredResource(
 		verifyCtx,
 		"network",
 		inspect.Name,
 		restoreResourceVerifyInterval,
 		func(ctx context.Context) (network.Inspect, error) { return s.InspectNetwork(ctx, inspect.Name) },
-		func(actual network.Inspect) bool { return restoredNetworkMatchesCreateRequest(inspect, actual) },
+		func(actual network.Inspect) bool {
+			if created.ID == "" || actual.ID != created.ID {
+				differences = []string{"network ID differs from create response"}
+				return false
+			}
+			if restoredNetworkMatchesCreateRequest(inspect, actual) {
+				return true
+			}
+			differences = compareRestoreNetwork(inspect, actual)
+			return false
+		},
 	)
+	if err != nil && len(differences) > 0 {
+		return fmt.Errorf("%w (%s)", err, strings.Join(differences, ", "))
+	}
+	return err
 }
 
 func (s *MobyEngine) InspectVolume(ctx context.Context, name string) (volume.Volume, error) {

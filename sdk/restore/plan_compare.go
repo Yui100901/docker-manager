@@ -11,28 +11,28 @@ import (
 )
 
 func compareRestoreNetwork(expected, actual network.Inspect) []string {
+	w, g := effectiveNetworkDefinition(newRestoreNetworkFingerprint(expected)), effectiveNetworkDefinition(newRestoreNetworkFingerprint(actual))
 	var diffs []string
-	if expected.Driver != actual.Driver {
-		diffs = append(diffs, fmt.Sprintf("driver: backup=%s current=%s", expected.Driver, actual.Driver))
+	add := func(key string, want, got any) {
+		if !reflect.DeepEqual(want, got) {
+			diffs = append(diffs, key+" differs")
+		}
 	}
-	if expected.Internal != actual.Internal {
-		diffs = append(diffs, fmt.Sprintf("internal: backup=%v current=%v", expected.Internal, actual.Internal))
-	}
-	if expected.Attachable != actual.Attachable {
-		diffs = append(diffs, fmt.Sprintf("attachable: backup=%v current=%v", expected.Attachable, actual.Attachable))
-	}
-	if expected.EnableIPv6 != actual.EnableIPv6 {
-		diffs = append(diffs, fmt.Sprintf("enable_ipv6: backup=%v current=%v", expected.EnableIPv6, actual.EnableIPv6))
-	}
-	if !jsonEqual(expected.IPAM, actual.IPAM) {
-		diffs = append(diffs, "ipam differs")
-	}
-	if !reflect.DeepEqual(expected.Options, actual.Options) {
-		diffs = append(diffs, "options differ")
-	}
-	if !reflect.DeepEqual(expected.Labels, actual.Labels) {
-		diffs = append(diffs, "labels differ")
-	}
+	add("name", w.Name, g.Name)
+	add("driver", w.Driver, g.Driver)
+	add("scope", w.Scope, g.Scope)
+	add("internal", w.Internal, g.Internal)
+	add("attachable", w.Attachable, g.Attachable)
+	add("ingress", w.Ingress, g.Ingress)
+	add("config_only", w.ConfigOnly, g.ConfigOnly)
+	add("config_from", w.ConfigFrom, g.ConfigFrom)
+	add("enable_ipv4", w.EnableIPv4, g.EnableIPv4)
+	add("enable_ipv6", w.EnableIPv6, g.EnableIPv6)
+	add("ipam.driver", w.IPAM.Driver, g.IPAM.Driver)
+	add("ipam.options", w.IPAM.Options, g.IPAM.Options)
+	add("ipam.config", w.IPAM.Config, g.IPAM.Config)
+	add("options", w.Options, g.Options)
+	add("labels", w.Labels, g.Labels)
 	return diffs
 }
 

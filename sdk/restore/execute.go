@@ -139,7 +139,7 @@ func executeEntry(ctx context.Context, svc Engine, backupDir string, entry bundl
 		if err != nil {
 			return err
 		}
-		item := Item{Kind: "network", Name: ref.Name, Step: "ensure", Fingerprint: fingerprint(newRestoreNetworkFingerprint(netMeta))}
+		item := Item{Kind: "network", Name: ref.Name, Step: "ensure", Fingerprint: fingerprint(effectiveNetworkDefinition(newRestoreNetworkFingerprint(netMeta)))}
 		if err := opts.write(ctx, item); err != nil {
 			return err
 		}
@@ -150,7 +150,10 @@ func executeEntry(ctx context.Context, svc Engine, backupDir string, entry bundl
 		if readErr != nil {
 			return readErr
 		}
-		item.Fingerprint = fingerprint(newRestoreNetworkFingerprint(actual))
+		if !restoredNetworkMatchesCreateRequest(netMeta, actual) {
+			return fmt.Errorf("%w: restored network %s changed before recording its identity", ErrConflict, ref.Name)
+		}
+		item.Fingerprint = fingerprint(effectiveNetworkDefinition(newRestoreNetworkFingerprint(actual)))
 		item.ID = actual.ID
 		item.Outcome = Committed
 		if err := opts.write(ctx, item); err != nil {

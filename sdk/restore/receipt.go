@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/api/types/network"
 )
 
 var (
@@ -122,7 +123,7 @@ func Reconcile(ctx context.Context, e Engine, item Item) (Observation, error) {
 		o.ID = n.ID
 		o.Name = n.Name
 		o.Exists = err == nil
-		o.Matches = o.Exists && (item.ID == "" || o.ID == item.ID) && fingerprint(newRestoreNetworkFingerprint(n)) == item.Fingerprint
+		o.Matches = o.Exists && (item.ID == "" || o.ID == item.ID) && networkReceiptMatches(n, item.Fingerprint)
 	case "volume":
 		v, readErr := e.InspectVolume(ctx, item.Name)
 		err = readErr
@@ -175,4 +176,10 @@ func Reconcile(ctx context.Context, e Engine, item Item) (Observation, error) {
 		return Observation{}, nil
 	}
 	return o, err
+}
+
+func networkReceiptMatches(n network.Inspect, saved string) bool {
+	actual := newRestoreNetworkFingerprint(n)
+	// Earlier receipts hashed the provider's raw gateway representation.
+	return saved == fingerprint(effectiveNetworkDefinition(actual)) || saved == fingerprint(actual) || saved == fingerprint(normalizeBridgeGateways(actual, false))
 }

@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -423,7 +424,46 @@ func newRestoreVolumeFingerprint(value volume.Volume) restoreVolumeFingerprint {
 }
 
 func restoreNetworkFingerprintsEqual(left, right restoreNetworkFingerprint) bool {
-	return jsonEqual(left, right)
+	return jsonEqual(effectiveNetworkDefinition(left), effectiveNetworkDefinition(right))
+}
+
+// Docker bridge inspect across API versions can report an automatically assigned
+// gateway, or just the subnet that implies it. Only normalize the default
+// built-in allocator's first host on ordinary bridge networks. Custom gateways,
+// drivers and isolated / inhibited address families retain their exact meaning.
+func effectiveNetworkDefinition(n restoreNetworkFingerprint) restoreNetworkFingerprint {
+	return normalizeBridgeGateways(n, true)
+}
+
+func normalizeBridgeGateways(n restoreNetworkFingerprint, includeDefault bool) restoreNetworkFingerprint {
+	if n.Driver != "bridge" || n.IPAM.Driver != "default" || n.ConfigOnly || n.ConfigFrom != "" || n.Internal {
+		return n
+	}
+	n.IPAM.Config = slices.Clone(n.IPAM.Config)
+	for i := range n.IPAM.Config {
+		pool := &n.IPAM.Config[i]
+		if !pool.Subnet.IsValid() {
+			continue
+		}
+		ip := pool.Subnet.Addr()
+		if ip.Is4() && (!n.EnableIPv4 || n.Options["com.docker.network.bridge.inhibit_ipv4"] == "true" || n.Options["com.docker.network.bridge.gateway_mode_ipv4"] == "isolated") {
+			continue
+		}
+		if ip.Is6() && (!n.EnableIPv6 || n.Options["com.docker.network.bridge.gateway_mode_ipv6"] == "isolated") {
+			continue
+		}
+		gateway := ip.Next()
+		if !pool.Subnet.Contains(gateway) {
+			continue
+		}
+		if includeDefault && !pool.Gateway.IsValid() {
+			pool.Gateway = gateway
+		}
+		if !includeDefault && pool.Gateway == gateway {
+			pool.Gateway = netip.Addr{}
+		}
+	}
+	return n
 }
 
 func restoreVolumeFingerprintsEqual(left, right restoreVolumeFingerprint) bool {

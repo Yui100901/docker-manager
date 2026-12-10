@@ -24,6 +24,23 @@ jobs:
           cache-dependency-path: |
             go.sum
             sdk/go.sum
+      - name: Resolve the public SDK for this revision
+        env:
+          REVIEW_SHA: ${{ github.event.pull_request.head.sha }}
+          REVIEW_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          sdk=github.com/Yui100901/docker-manager/sdk
+          version=$(go list -mod=readonly -m -f '{{.Version}}' "$sdk")
+          # Exercise upstream changes before cutting the next immutable tag.
+          if [[ -n "$REVIEW_SHA" && "$REVIEW_REPO" == "$GITHUB_REPOSITORY" ]] &&
+             ! git diff --quiet "sdk/$version" "$REVIEW_SHA" -- sdk; then
+            version=$(go list -m -f '{{.Version}}' "$sdk@$REVIEW_SHA")
+            go mod edit -require="$sdk@$version"
+            go mod tidy
+          fi
+          echo "TEST_SDK_VERSION=$version" >> "$GITHUB_ENV"
       - name: Build independent historical and current CLI binaries
         run: |
           set -euo pipefail
@@ -61,7 +78,8 @@ jobs:
         run: |
           set -euo pipefail
           sdk=github.com/Yui100901/docker-manager/sdk
-          version=$(go list -mod=readonly -m -json "$sdk" | jq -er 'select(.Replace == null) | .Version | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))')
+          version=$TEST_SDK_VERSION
+          go list -mod=readonly -m -json "$sdk" | jq -e --arg v "$version" '.Replace == null and .Version == $v'
           mkdir "$RUNNER_TEMP/bundle-consumer"
           cd "$RUNNER_TEMP/bundle-consumer"
           cp "$GITHUB_WORKSPACE/integration/bundleinterop/bundle_test.go" .
